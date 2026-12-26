@@ -26,8 +26,24 @@ jobs:
       - uses: astral-sh/setup-uv@v4
         with:
           python-version: "3.12"
+      # One test runs the browser's TypeScript engine against Python and C++.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: uv sync
       - run: uv run pytest tests/unit tests/golden tests/property -q
+      - run: uv run mq ledger verify --files
+
+  simulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - run: g++ -std=c++20 -O2 -Wall -Wextra -Icore/include core/tests/test_rng.cpp -o /tmp/test_rng && /tmp/test_rng
+      - run: uv sync
+      - run: uv run pytest tests/statistical -q
 
   integration:
     runs-on: ubuntu-latest
@@ -54,7 +70,9 @@ jobs:
           python-version: "3.12"
       - run: uv sync
       - run: uv run alembic -c src/mq/db/alembic.ini upgrade head
-      - run: uv run pytest tests/integration -q
+      - run: uv run mq specs seed-registry
+      # Tests that need the rainfall files are skipped here (tests/integration/conftest.py).
+      - run: uv run pytest tests/integration -q -rs
 
   web:
     runs-on: ubuntu-latest
@@ -65,12 +83,16 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: cd web && pnpm install --frozen-lockfile
       - run: cd web && pnpm run lint
       - run: cd web && pnpm run build
+      # The public page: built as plain files, then opened and used in a browser.
+      - run: cd web && pnpm run build:site
+      - run: cd web && pnpm exec playwright install --with-deps chromium
+      - run: cd web && pnpm run test:site
 
   # SPEC §9: "OpenAPI exported to web/lib/api/openapi.json in CI; TS
   # types generated with openapi-typescript (CI fails if stale)" --
@@ -89,14 +111,14 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: uv sync
       - run: cd web && pnpm install --frozen-lockfile
       - run: make web-openapi-check
 
-  # Playwright E2E against the real stack (SPEC §11). Only the 2 of 4
+  # Playwright E2E against the real stack (SPEC §11). Only the 2 of 5
   # specs that don't need real local IMD data run here -- confirmed
   # empirically (not assumed) that hedge.spec.ts and basis.spec.ts
   # 500 without it (data/ is deliberately never committed, per
@@ -134,7 +156,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: uv sync
@@ -160,9 +182,6 @@ jobs:
           name: playwright-report
           path: web/test-results/
           retention-days: 7
-
-  # Added once core/ has a CMakeLists.txt (M5):
-  # cpp-build-and-test
 
   security:
     runs-on: ubuntu-latest
