@@ -9,5 +9,5 @@ test("track record shows a real hash-chain verification badge", async ({ page })
   await page.goto("/track-record", { timeout: 110_000 });
 
   await expect(page.getByText(/chain verified|chain broken/)).toBeVisible();
-  await expect(page.getByText(/rows$/)).toBeVisible();
+  await expect(page.getByText(/\d+ rows$/)).toBeVisible();
 });
