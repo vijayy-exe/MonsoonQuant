@@ -7,7 +7,9 @@ tampered with or corrupted."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -15,6 +17,8 @@ from sqlalchemy import select
 from mq.db.models import PredictionLedgerRow
 from mq.db.session import session_scope
 from mq.ledger.hashing import GENESIS_HASH, payload_hash, row_hash
+
+NOT_HASHED = {"id", "payload_sha256", "prev_hash", "row_hash"}
 
 
 @dataclass
@@ -44,6 +48,29 @@ def _row_core_fields(row: PredictionLedgerRow) -> dict[str, Any]:
         "fair_value_lo90": row.fair_value_lo90,
         "fair_value_hi90": row.fair_value_hi90,
     }
+
+
+def verify_files(ledger_dir: Path = Path("ledger")) -> VerifyReport:
+    """The same check on the exported files, for anyone who has the repository and
+    not the database."""
+    rows = [
+        json.loads(line)
+        for path in sorted(ledger_dir.glob("*/*/*.jsonl"))
+        for line in path.read_text().splitlines()
+    ]
+    rows.sort(key=lambda r: r["id"])
+    breaks: list[ChainBreak] = []
+    expected_prev = GENESIS_HASH
+    for row in rows:
+        core = {k: v for k, v in row.items() if k not in NOT_HASHED}
+        if payload_hash(core) != row["payload_sha256"]:
+            breaks.append(ChainBreak(row["id"], "the content was changed"))
+        if row["prev_hash"] != expected_prev:
+            breaks.append(ChainBreak(row["id"], "a row before this one is missing or changed"))
+        if row_hash(row["prev_hash"], row["payload_sha256"]) != row["row_hash"]:
+            breaks.append(ChainBreak(row["id"], "the row's own hash is wrong"))
+        expected_prev = row["row_hash"]
+    return VerifyReport(n_rows=len(rows), valid=not breaks, breaks=breaks)
 
 
 def verify_chain() -> VerifyReport:

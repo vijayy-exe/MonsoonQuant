@@ -1,15 +1,12 @@
 """Daily ledger export to `ledger/YYYY/MM/DD.jsonl` (SPEC §2.1).
 
-A separate job (not implemented here) is meant to commit this file to a
-public git repo — the commit timestamp becomes independent proof the
-forecast predates the outcome. That step needs a GitHub remote, which this
-project doesn't have configured yet (see docs/STATUS.md); this function
-only produces the local file.
+Committing the file to the public repository the same day is what proves the
+forecast came before the outcome. This function only writes it.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date
 from pathlib import Path
 
 from sqlalchemy import select
@@ -34,7 +31,7 @@ def export_day(day: date, *, export_dir: Path = LEDGER_EXPORT_DIR) -> Path | Non
         # Filtered in Python on the UTC calendar date of issued_at — the
         # ledger is small enough daily that a DB-side date-cast isn't worth
         # the extra complexity.
-        rows = [r for r in all_rows if r.issued_at.date() == day]
+        rows = [r for r in all_rows if r.issued_at.astimezone(UTC).date() == day]
         if not rows:
             return None
 
@@ -44,7 +41,7 @@ def export_day(day: date, *, export_dir: Path = LEDGER_EXPORT_DIR) -> Path | Non
             for row in rows:
                 payload = {
                     "id": row.id,
-                    "issued_at": row.issued_at.isoformat(),
+                    "issued_at": row.issued_at.astimezone(UTC).isoformat(),
                     "as_of_date": row.as_of_date.isoformat(),
                     "contract_code": row.contract_code,
                     "model_id": row.model_id,

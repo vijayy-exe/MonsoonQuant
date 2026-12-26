@@ -33,3 +33,19 @@ def test_row_hash_depends_on_both_prev_hash_and_payload() -> None:
 
 def test_genesis_hash_is_64_zero_chars() -> None:
     assert GENESIS_HASH == "0" * 64
+
+
+def test_the_same_instant_hashes_the_same_in_any_time_zone() -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    utc = datetime(2026, 10, 4, 9, 58, 5, 613167, tzinfo=UTC)
+    india = utc.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    assert payload_hash({"issued_at": utc}) == payload_hash({"issued_at": india})
+
+
+def test_the_published_ledger_files_verify() -> None:
+    from mq.ledger.verify import verify_files
+
+    report = verify_files()
+    assert report.n_rows == 12
+    assert report.valid, report.breaks

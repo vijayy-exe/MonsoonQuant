@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -14,6 +14,10 @@ GENESIS_HASH = "0" * 64
 
 
 def _json_default(value: Any) -> Any:
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        # The database returns timestamps in the server's own time zone. The same
+        # instant has to hash the same everywhere.
+        return value.astimezone(UTC).isoformat()
     if isinstance(value, datetime | date):
         return value.isoformat()
     if isinstance(value, Decimal):
