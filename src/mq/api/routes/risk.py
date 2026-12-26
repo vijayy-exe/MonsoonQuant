@@ -43,6 +43,7 @@ from mq.risk.hedge import (
     delivery_rider_income_loss,
     event_cancellation_loss,
     min_variance_hedge,
+    season_exposure,
 )
 from mq.risk.parametric import basis_failure_probability, optimize_cover, payout_for
 
@@ -55,6 +56,14 @@ _EXPOSURE_TEMPLATES: dict[str, _ExposureTemplateFn] = {
     "event_cancellation": event_cancellation_loss,
     "construction_downtime": construction_downtime_loss,
 }
+
+
+def _losses(template: str, params: dict[str, float], season_mm: np.ndarray) -> np.ndarray:
+    """What each past season would have cost. Breakpoints given in mm are used as
+    given. Without them the shape scales to the location's own normal season."""
+    if set(params) <= {"max_loss"}:
+        return season_exposure(template, normal_mm=float(season_mm.mean()), **params)(season_mm)
+    return _EXPOSURE_TEMPLATES[template](**params)(season_mm)
 
 
 def _now_meta(**kwargs: Any) -> Meta:
@@ -94,6 +103,12 @@ class HedgeRequest(BaseModel):
     multiplier: float | None = Field(
         default=None, description="INR per index point; defaults to the contract's own spec value"
     )
+    futures_price: float | None = Field(
+        default=None,
+        gt=0,
+        description="The price you trade at, in mm. Defaults to the average past settlement, "
+        "which makes the hedge fair: it costs nothing on average",
+    )
     constraints: HedgeConstraints = Field(default_factory=HedgeConstraints)
     alpha: float = Field(default=0.95, gt=0, lt=1)
     as_of: date | None = None
@@ -124,6 +139,7 @@ class HedgeResponseData(BaseModel):
     location: dict[str, float]
     exposure_template: str
     multiplier: float
+    futures_price: float
     min_variance: MinVarianceResult
     cvar95: Cvar95Result
 
@@ -137,6 +153,7 @@ def _request_cache_key(req: HedgeRequest, effective_as_of: date) -> tuple[Any, .
         req.exposure_template,
         tuple(sorted(req.template_params.items())),
         req.multiplier,
+        req.futures_price,
         req.constraints.model_dump_json(),
         req.alpha,
     )
@@ -144,20 +161,13 @@ def _request_cache_key(req: HedgeRequest, effective_as_of: date) -> tuple[Any, .
 
 @router.post("/hedge")
 def post_hedge(req: HedgeRequest, db: Session = Depends(get_db)) -> Envelope[HedgeResponseData]:
-    """Real M9 hedge optimisation: min-variance AND CVaR95 positions for
-    a candidate exposure location, against the real contract index.
-    Cached by request hash (SPEC §9.3).
+    """The position that best offsets a weather loss, two ways: least variance, and
+    least average loss in the worst 5% of seasons.
 
-    **No position constraints by default -- and that can matter a lot
-    for `cvar95`.** `docs/methods/hedge.md` documents a real finding:
-    the real RAINCHNNAI index has been positive in all 31 historical
-    seasons, so an *unconstrained* CVaR95 minimization has no interior
-    optimum and genuinely wants to short without limit -- confirmed live
-    via this endpoint itself (an unconstrained request lands at
-    `LotConstraints`' own 10,000-lot fallback cap with an extreme CVaR
-    figure). This is the real, correct LP answer to an unconstrained
-    question, not sanitized or capped by the API -- pass `constraints`
-    (e.g. `max_order_lots`, `margin_budget`) for a realistic position."""
+    Positive lots mean buy and negative lots mean sell. The scenarios are past
+    seasons: what each one would have cost at this location, and where the
+    contract would have settled. The loss shape is an illustration, set by
+    `exposure_template` and scaled to the location's normal season."""
     contract_code = db.execute(
         select(Contract.contract_code).where(Contract.series_id == req.series_id)
     ).scalar_one_or_none()
@@ -183,7 +193,7 @@ def post_hedge(req: HedgeRequest, db: Session = Depends(get_db)) -> Envelope[Hed
             )
         multiplier = float(spec_multiplier)
 
-    rain_grid = load_rain_grid(effective_as_of)
+    rain_grid = load_rain_grid(effective_as_of, near=(req.location_lat, req.location_lon))
     official_values = official_index_values(spec, rain_grid)
     local_values = local_index_series(
         spec, rain_grid, sorted(official_values), lat=req.location_lat, lon=req.location_lon
@@ -198,14 +208,8 @@ def post_hedge(req: HedgeRequest, db: Session = Depends(get_db)) -> Envelope[Hed
     local_arr = np.array([local_values[y] for y in common_years])
     index_arr = np.array([official_values[y] for y in common_years])
 
-    # Same illustrative-but-on-real-data pattern as the real M9 run
-    # (docs/methods/hedge.md, .scratch/hedge_demo.py): the local CDR
-    # index value, shifted non-negative, stands in for a "rain-like"
-    # scale for the exposure template -- a stated simplification, not a
-    # claim about the true relationship between CDR deviation and
-    # absolute rainfall.
-    exposure_fn = _EXPOSURE_TEMPLATES[req.exposure_template](**req.template_params)
-    exposure_arr = exposure_fn(local_arr - local_arr.min())
+    exposure_arr = _losses(req.exposure_template, req.template_params, local_arr)
+    futures_price = req.futures_price if req.futures_price is not None else float(index_arr.mean())
 
     constraints = LotConstraints(
         max_order_lots=req.constraints.max_order_lots,
@@ -220,7 +224,12 @@ def post_hedge(req: HedgeRequest, db: Session = Depends(get_db)) -> Envelope[Hed
 
     mv = min_variance_hedge(exposure_arr, index_arr, multiplier=multiplier, constraints=constraints)
     cvar = minimize_cvar_hedge(
-        exposure_arr, index_arr, multiplier=multiplier, alpha=req.alpha, constraints=constraints
+        exposure_arr,
+        index_arr,
+        multiplier=multiplier,
+        futures_price=futures_price,
+        alpha=req.alpha,
+        constraints=constraints,
     )
 
     data = HedgeResponseData(
@@ -229,6 +238,7 @@ def post_hedge(req: HedgeRequest, db: Session = Depends(get_db)) -> Envelope[Hed
         location={"lat": req.location_lat, "lon": req.location_lon},
         exposure_template=req.exposure_template,
         multiplier=multiplier,
+        futures_price=futures_price,
         min_variance=MinVarianceResult(
             h_star=mv.h_star,
             lots=mv.lots,
@@ -364,7 +374,7 @@ def post_parametric_design(
         )
 
     spec = load_resolved_spec(db, req.series_id, contract_code)
-    rain_grid = load_rain_grid(effective_as_of)
+    rain_grid = load_rain_grid(effective_as_of, near=(req.location_lat, req.location_lon))
     official_values = official_index_values(spec, rain_grid)
     local_values = local_index_series(
         spec, rain_grid, sorted(official_values), lat=req.location_lat, lon=req.location_lon
@@ -378,8 +388,7 @@ def post_parametric_design(
 
     local_arr = np.array([local_values[y] for y in common_years])
     index_arr = np.array([official_values[y] for y in common_years])
-    exposure_fn = _EXPOSURE_TEMPLATES[req.exposure_template](**req.template_params)
-    loss_arr = exposure_fn(local_arr - local_arr.min())
+    loss_arr = _losses(req.exposure_template, req.template_params, local_arr)
 
     loss_threshold = (
         req.loss_threshold if req.loss_threshold is not None else float(np.quantile(loss_arr, 0.75))

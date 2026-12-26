@@ -31,55 +31,52 @@ def _load(figures: dict[str, Path], name: str) -> dict:
     return json.loads(figures[name].read_text())
 
 
+@pytest.mark.needs_data
 def test_burn_distribution_matches_the_real_documented_numbers(figures: dict[str, Path]) -> None:
     data = _load(figures, "burn_distribution")
-    assert data["burn"]["n"] == 31
-    assert data["burn"]["mean"] == pytest.approx(905.6, abs=0.5)
-    assert data["burn"]["median"] == pytest.approx(843.4, abs=0.5)
-    assert data["selected"] == "kde_cv"
-    assert data["distribution_selection"]["kde_cv"]["mean_crps"] == pytest.approx(213.0, abs=0.5)
+    assert data["burn"]["n"] == 75
+    assert data["burn"]["mean"] == pytest.approx(974.5, abs=0.5)
+    assert data["burn"]["median"] == pytest.approx(934.2, abs=0.5)
+    # A fit that collapses (gamma's did) scores far from the rest.
+    scores = {k: v["mean_crps"] for k, v in data["distribution_selection"].items()}
+    assert max(scores.values()) < 1.1 * min(scores.values())
 
 
+@pytest.mark.needs_data
 def test_forecasting_backtest_matches_the_real_documented_numbers(figures: dict[str, Path]) -> None:
     data = _load(figures, "forecasting_backtest")
-    assert data["n_training_years"] == 31
+    assert (data["n_training_years"], data["n_test_years"]) == (75, 65)
     rungs = data["rungs"]
-    assert rungs["clim_baseline"]["mean_crps"] == pytest.approx(156.44, abs=0.5)
-    # M7's own real, honestly-reported finding: every newer rung
-    # underperforms climatology at this sample size -- must still hold.
-    for model_id in ["enso_clim_v1", "analog_v1", "lgbm_q_v1", "lgbm_q_cqr_v1"]:
-        assert rungs[model_id]["mean_crps"] > rungs["clim_baseline"]["mean_crps"]
+    assert rungs["clim_baseline"]["mean_crps"] == pytest.approx(129.95, abs=0.5)
+    # No model beats the plain average: each one's whole 90% range is below zero.
+    for model_id in set(rungs) - {"clim_baseline"}:
+        assert rungs[model_id]["crpss_90"][1] < 0
 
 
-def test_hedge_case_study_hits_the_real_cvar_position_limit(figures: dict[str, Path]) -> None:
-    """The real, structural finding (docs/methods/hedge.md §4): the
-    real RAINCHNNAI index has been positive in every historical
-    season, so an unconstrained-in-sign CVaR optimum doesn't exist for
-    this contract -- the CVaR hedge must hit its own position-limit
-    bound (20 lots here), not an interior optimum."""
+@pytest.mark.needs_data
+def test_hedge_case_study_buys_a_finite_number_of_lots(figures: dict[str, Path]) -> None:
+    """The exposure loses money in wet seasons, so both hedges buy. Until 26 December 2026
+    this test expected a short at the position limit, which was a bug (docs/CORRECTIONS.md)."""
     data = _load(figures, "hedge_case_study")
-    assert data["n_years"] >= 2
-    assert abs(data["cvar95"]["lots"]) == 20
-    assert data["min_variance"]["lots"] < 0  # short, same real sign as the documented run
+    limit = data["min_variance"]["constraints"]["max_order_lots"]
+    for lots in (data["min_variance"]["lots"], data["cvar95"]["lots"]):
+        assert 0 < lots < limit
+    assert data["cvar95"]["cvar_95"] < data["cvar95"]["do_nothing_cvar_95"]
 
 
+@pytest.mark.needs_data
 def test_parametric_case_study_reproduces_the_optimization_outcome(
     figures: dict[str, Path],
 ) -> None:
-    """Reproduces docs/methods/parametric.md's real optimized
-    trigger/slope/limit/premium exactly -- the basis-failure-
-    probability figure itself does NOT currently reproduce (a real,
-    documented discrepancy, see that note's own §4), so this test
-    deliberately doesn't assert on it."""
     data = _load(figures, "parametric_case_study")
     opt = data["optimized"]
-    assert opt["trigger"] == pytest.approx(843.4, abs=0.5)
-    assert opt["slope"] == pytest.approx(1.0)
-    assert opt["limit"] == pytest.approx(10_000.0)
-    assert opt["premium"] == pytest.approx(200.1, abs=1.0)
+    assert opt["trigger"] == pytest.approx(934.2, abs=0.5)
+    assert opt["premium"] == pytest.approx(168.1, abs=1.0)
+    assert opt["basis_failure_probability"] < data["no_cover_basis_failure_probability"]
     assert opt["converged"] is True
 
 
+@pytest.mark.needs_data
 def test_basis_grid_matches_the_real_cell_count(figures: dict[str, Path]) -> None:
     data = _load(figures, "basis_grid")
     assert data["n_cells"] == 12

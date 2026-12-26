@@ -34,6 +34,7 @@ index:
     source_id: ncdex_product_note_rainmumbai_2026
     base_period_start_year: 1991
     base_period_end_year: 2020
+    season_total_mm: 2206.7
     table_object_key: null # day-by-day LPA table not yet ingested as data — M3
   period_start: { month: 6, day: 1 } # SW monsoon season LPA anchor: 2206.7mm
   period_end: { month: 9, day: 30 }

@@ -23,7 +23,6 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 import numpy as np
-import polars as pl
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -31,28 +30,11 @@ from sqlalchemy.orm import Session
 from mq.api.common import BASIS_YEARS, load_climate_idx, load_rain_grid, load_resolved_spec
 from mq.api.deps import get_db
 from mq.api.schemas.envelope import Envelope, Meta
-from mq.forecasting.analog import analog_forecast
-from mq.forecasting.climatology import enso_conditioned_remaining_rain_forecast
-from mq.forecasting.conformal import cqr_forecast_samples, fit_cqr_quantile_model
-from mq.forecasting.evaluate import (
-    BacktestResult,
-    climatology_baseline_forecast,
-    crpss,
-    walk_forward_backtest,
-)
+from mq.forecasting.evaluate import BacktestResult, crpss, season_bootstrap_crpss
 from mq.forecasting.features import build_training_rows
-from mq.forecasting.lgbm_quantile import (
-    FEATURE_COLS,
-    fit_lgbm_quantile_model,
-    lgbm_forecast_samples,
-)
+from mq.forecasting.ladder import MIN_TRAIN_YEARS, run_ladder
 
 router = APIRouter(prefix="/v1", tags=["track-record"])
-
-# Same real walk-forward protocol M7's own backtest used
-# (.scratch/forecasting_backtest.py, .scratch/lgbm_backtest.py) --
-# min_train_years=10, not the function's own default of 5.
-MIN_TRAIN_YEARS = 10
 
 # Response cache by (contract_code, as_of) -- this computation's real
 # cost (~40-50s for all 5 rungs) is identical for every request against
@@ -75,6 +57,7 @@ class RungResult(BaseModel):
     n_predictions: int
     mean_crps: float
     crpss_vs_baseline: float | None
+    crpss_90: list[float] | None  # resampling whole seasons
     mean_pinball_by_q: dict[str, float]
     coverage_by_level: dict[str, float]
     pit_histogram: PitHistogram
@@ -93,12 +76,13 @@ def _pit_histogram(pit_values: list[float]) -> PitHistogram:
     return PitHistogram(bin_edges=[float(e) for e in edges], counts=[int(c) for c in counts])
 
 
-def _to_rung_result(r: BacktestResult, *, baseline_crps: float | None) -> RungResult:
+def _to_rung_result(r: BacktestResult, *, baseline: BacktestResult | None) -> RungResult:
     return RungResult(
         model_id=r.model_id,
         n_predictions=r.n_predictions,
         mean_crps=r.mean_crps,
-        crpss_vs_baseline=crpss(r.mean_crps, baseline_crps) if baseline_crps is not None else None,
+        crpss_vs_baseline=crpss(r.mean_crps, baseline.mean_crps) if baseline else None,
+        crpss_90=list(season_bootstrap_crpss(r, baseline)) if baseline else None,
         mean_pinball_by_q={str(q): v for q, v in r.mean_pinball_by_q.items()},
         coverage_by_level={str(level): v for level, v in r.coverage_by_level.items()},
         pit_histogram=_pit_histogram(r.pit_values),
@@ -135,93 +119,16 @@ def get_track_record(
     rain_grid = load_rain_grid(effective_as_of)
     climate_idx = load_climate_idx(effective_as_of)
     rows = build_training_rows(spec, rain_grid, climate_idx, BASIS_YEARS)
-    # Neither is touched again below -- the 5-rung walk-forward backtest
-    # (the memory/CPU-heavy part: up to 21 LightGBM + 21 CQR models held
-    # simultaneously in lgbm_cache/cqr_cache) only ever operates on
-    # `rows`. Dropping the real rain_grid (56M rows even after the
-    # BASIS_YEARS partition-pruning fix) and climate_idx here frees that
-    # memory before the heavy part starts, instead of holding it
-    # uselessly for the whole function's lifetime -- this route has
-    # crashed the dev server under memory pressure more than once.
-    del rain_grid, climate_idx
-
-    def model_enso(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        return np.array(
-            enso_conditioned_remaining_rain_forecast(
-                table, target_year=target_year, issue_date=issue_date
-            ).sample_values
-        )
-
-    def model_analog(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        return np.array(
-            analog_forecast(
-                table, target_year=target_year, issue_date=issue_date, k=5
-            ).sample_values
-        )
-
-    # Per-target-year model caches -- walk_forward_backtest calls
-    # model_fn once per (year, issue_date) row, but a single LightGBM/
-    # CQR model per left-out year is all that's needed (same real
-    # pattern .scratch/lgbm_backtest.py used, not refit per issue_date).
-    lgbm_cache: dict[int, Any] = {}
-    cqr_cache: dict[int, Any] = {}
-    rng_lgbm = np.random.default_rng(10)
-    rng_cqr = np.random.default_rng(11)
-
-    def model_lgbm(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        target_row = table.filter(pl.col("year") == target_year)
-        if target_row.height == 0:
-            raise ValueError("not enough data")
-        if target_year not in lgbm_cache:
-            train = table.filter(pl.col("year") != target_year)
-            if train["year"].n_unique() < 4:
-                raise ValueError("not enough data")
-            lgbm_cache[target_year] = fit_lgbm_quantile_model(train)
-        features = target_row.select(FEATURE_COLS).to_numpy()[0]
-        return lgbm_forecast_samples(lgbm_cache[target_year], features, rng=rng_lgbm, n_samples=500)
-
-    def model_cqr(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        target_row = table.filter(pl.col("year") == target_year)
-        if target_row.height == 0:
-            raise ValueError("not enough data")
-        if target_year not in cqr_cache:
-            train = table.filter(pl.col("year") != target_year)
-            if train["year"].n_unique() < 4:
-                raise ValueError("not enough data")
-            cqr_cache[target_year] = fit_cqr_quantile_model(train, seed=target_year)
-        features = target_row.select(FEATURE_COLS).to_numpy()[0]
-        return cqr_forecast_samples(cqr_cache[target_year], features, rng=rng_cqr, n_samples=500)
-
-    clim_result = walk_forward_backtest(
-        rows,
-        climatology_baseline_forecast,
-        model_id="clim_baseline",
-        min_train_years=MIN_TRAIN_YEARS,
-    )
-    rung_results = [clim_result]
-    for model_fn, model_id in [
-        (model_enso, "enso_clim_v1"),
-        (model_analog, "analog_v1"),
-        (model_lgbm, "lgbm_q_v1"),
-        (model_cqr, "lgbm_q_cqr_v1"),
-    ]:
-        rung_results.append(
-            walk_forward_backtest(
-                rows, model_fn, model_id=model_id, min_train_years=MIN_TRAIN_YEARS
-            )
-        )
+    del rain_grid, climate_idx  # not needed again, and the backtest is hungry
+    results = run_ladder(rows)
+    baseline = results[0]
 
     data = TrackRecordData(
         contract_code=contract_code,
         n_training_rows=rows.height,
         n_training_years=rows["year"].n_unique(),
         min_train_years=MIN_TRAIN_YEARS,
-        rungs=[
-            _to_rung_result(
-                r, baseline_crps=clim_result.mean_crps if r.model_id != "clim_baseline" else None
-            )
-            for r in rung_results
-        ],
+        rungs=[_to_rung_result(r, baseline=None if r is baseline else baseline) for r in results],
     )
     _track_record_cache[cache_key] = data.model_dump(mode="json")
     return Envelope(data=data, meta=_now_meta(as_of=effective_as_of))

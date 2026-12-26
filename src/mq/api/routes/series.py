@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
@@ -22,7 +22,7 @@ from mq.api.common import (
     official_index_values,
 )
 from mq.api.deps import get_db
-from mq.api.errors import unknown_series
+from mq.api.errors import stale_data, unknown_series
 from mq.api.schemas.envelope import Envelope, Meta
 from mq.db.models import (
     Contract,
@@ -410,7 +410,8 @@ def get_analog_years(
 ) -> Envelope[AnalogYearsData]:
     """SPEC §10 page 3's "analog-years table" -- which real historical
     seasons `analog_v1` actually used, for a live `as_of` (defaults to
-    today). Not stored anywhere (the ledger row only carries the
+    the latest day with rainfall, which IMD publishes a day behind).
+    Not stored anywhere (the ledger row only carries the
     resulting quantiles, SPEC's own stated gap -- M7), so this is a
     real, on-demand re-run of just the analog-selection step
     (`mq.forecasting.live.get_live_analog_forecast`), not the full
@@ -430,14 +431,21 @@ def get_analog_years(
     spec = load_resolved_spec(db, series_id, contract_code)
     rain_grid = load_combined_rain_grid(effective_as_of)
     climate_idx = load_climate_idx(effective_as_of)
-    forecast = get_live_analog_forecast(
-        spec,
-        rain_grid,
-        climate_idx,
-        historical_years=BASIS_YEARS,
-        as_of=effective_as_of,
-        k=k,
-    )
+    issue_date = effective_as_of
+    if as_of is None:
+        issue_date = min(effective_as_of, cast(date, rain_grid["date"].max()))
+    try:
+        forecast = get_live_analog_forecast(
+            spec,
+            rain_grid,
+            climate_idx,
+            historical_years=BASIS_YEARS,
+            as_of=issue_date,
+            k=k,
+        )
+    except ValueError as exc:
+        # Outside the season, or a day the rainfall has not reached.
+        raise stale_data(str(exc)) from exc
     data = AnalogYearsData(
         series_id=series_id,
         target_year=forecast.target_year,

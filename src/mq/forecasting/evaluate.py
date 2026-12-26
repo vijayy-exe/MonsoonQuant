@@ -20,7 +20,7 @@ live forecast.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 import numpy as np
@@ -92,6 +92,27 @@ class BacktestResult:
     mean_pinball_by_q: dict[float, float]
     coverage_by_level: dict[float, float]
     pit_values: list[float]
+    # Mean CRPS of each test season. Forecasts within a season share one outcome,
+    # so the season is the unit that can be resampled, not the forecast.
+    crps_by_year: dict[int, float] = field(default_factory=dict)
+
+
+def season_bootstrap_crpss(
+    model: BacktestResult,
+    reference: BacktestResult,
+    *,
+    n_resamples: int = 10_000,
+    seed: int = 0,
+) -> tuple[float, float]:
+    """90% interval for the CRPS skill score, resampling whole seasons in pairs."""
+    years = sorted(set(model.crps_by_year) & set(reference.crps_by_year))
+    if len(years) < 2:
+        raise ValueError("need at least 2 seasons in common")
+    m = np.array([model.crps_by_year[y] for y in years])
+    r = np.array([reference.crps_by_year[y] for y in years])
+    pick = np.random.default_rng(seed).integers(0, len(years), size=(n_resamples, len(years)))
+    skill = 1.0 - m[pick].mean(axis=1) / r[pick].mean(axis=1)
+    return float(np.quantile(skill, 0.05)), float(np.quantile(skill, 0.95))
 
 
 def climatology_baseline_forecast(
@@ -129,6 +150,7 @@ def walk_forward_backtest(
     pinball_by_q: dict[float, list[float]] = {q: [] for q in QUANTILE_LEVELS}
     coverage_hits: dict[float, list[bool]] = {level: [] for level in COVERAGE_LEVELS}
     pit_values: list[float] = []
+    by_year: dict[int, list[float]] = {}
 
     for i, test_year in enumerate(years):
         prior_years = years[:i]
@@ -148,6 +170,7 @@ def walk_forward_backtest(
                 continue
 
             crps_values.append(crps(samples, actual))
+            by_year.setdefault(int(test_year), []).append(crps_values[-1])
             for q in QUANTILE_LEVELS:
                 pinball_by_q[q].append(pinball_loss(samples, actual, q))
             for level in COVERAGE_LEVELS:
@@ -167,4 +190,5 @@ def walk_forward_backtest(
         mean_pinball_by_q={q: float(np.mean(v)) for q, v in pinball_by_q.items()},
         coverage_by_level={level: float(np.mean(v)) for level, v in coverage_hits.items()},
         pit_values=pit_values,
+        crps_by_year={y: float(np.mean(v)) for y, v in by_year.items()},
     )

@@ -1,30 +1,31 @@
-"""Hedge optimiser, min-variance half (SPEC §7.9).
+"""Hedge optimiser, minimum variance half (SPEC §7.9), and the exposure shapes.
 
-    h* = -Cov(L, X) / Var(X)      position: L + h*X
-    hedge effectiveness = 1 - Var(L + h*X) / Var(L)
+The setup, in the terms a hedger would use:
 
-**Sign convention, stated explicitly because it differs from
-`mq.risk.basis`'s own `hedge_ratio`**: SPEC's formula here is written
-for the position `L + h*X` (hedge units of the index *added* to the
-exposure) — a negative `h` means going short the contract. `mq.risk.basis`
-instead reports a basis-risk *diagnostic* for `L - h*X` (the standard
-regression-hedge-ratio framing), which is the same minimum-variance
-decomposition but with the opposite sign: `mq.risk.basis`'s
-`hedge_ratio` equals `-1 *` this module's `h_star` for the same
-`(L, X)` pair. Both are correct for what they each report; only this
-module's sign is meant to be read as an actionable "go long/short"
-instruction.
+    L   the loss you take from the weather, in rupees (bigger is worse)
+    X   the index at settlement, in mm
+    F   the futures price you trade at, in mm
+    q   the position in rupees per mm: lots x multiplier
 
-**Exposure templates** (SPEC's four named ones, plus the "custom
-piecewise-linear" building block they're all expressed through): a
-single `PiecewiseLinearExposure` — breakpoints and slopes — covers all
-five, since every named template (delivery-rider income loss, crop
-yield loss, event cancellation, construction downtime) is itself a
-piecewise-linear function of local rainfall, just with a different
-shape/sign. These are **illustrative templates**, not calibrated to any
-specific real business — SPEC's own §7.11 case study (synthetic
-delivery-rider exposure) is explicitly labelled synthetic, and these
-templates inherit that same posture.
+A futures position earns q * (X - F), so the loss after hedging is
+
+    L - q * (X - F)
+
+and the position that minimises its variance is q* = Cov(L, X) / Var(X).
+
+**Sign: positive lots mean BUY, negative lots mean SELL.** Someone who loses
+money when it rains has Cov(L, X) > 0 and buys. A farmer who loses money when
+it does not rain has Cov(L, X) < 0 and sells.
+
+Until 26 Dec 2026 this module treated L as a loss while using the formula for
+a profit, so it told people to take the opposite side of the right trade. It is
+corrected here and recorded in docs/methods/hedge.md.
+
+F is a constant, so it does not affect the variance. It does affect every
+measure of the size of a loss, which is why `mq.risk.cvar` requires it.
+
+The exposure templates are illustrations. They are not calibrated to any real
+business.
 """
 
 from __future__ import annotations
@@ -112,6 +113,31 @@ def construction_downtime_loss(
     )
 
 
+# Where each illustrative loss starts and where it is complete, as a multiple of
+# the location's own normal season. The contracts settle on a whole season of
+# rain, so the shapes have to be on that scale: the templates above default to
+# tens of mm, which every season exceeds, and a loss that is the same every year
+# cannot be hedged.
+SEASON_SHAPES: dict[str, tuple[float, float]] = {
+    "delivery_rider": (1.0, 2.0),
+    "construction_downtime": (0.9, 1.6),
+    "event_cancellation": (1.3, 1.5),
+    "crop_yield": (1.0, 0.4),  # runs the other way: the loss grows as rain falls short
+}
+
+
+def season_exposure(
+    template: str, *, normal_mm: float, max_loss: float = 1_000_000.0
+) -> PiecewiseLinearExposure:
+    """An exposure to a season's total rain, scaled to the location's normal season."""
+    if normal_mm <= 0:
+        raise ValueError("normal_mm must be positive")
+    start, full = (m * normal_mm for m in SEASON_SHAPES[template])
+    if full > start:
+        return PiecewiseLinearExposure([0.0, start, full], [0.0, 0.0, max_loss])
+    return PiecewiseLinearExposure([0.0, full, start], [max_loss, max_loss, 0.0])
+
+
 @dataclass(frozen=True)
 class LotConstraints:
     max_order_lots: int | None = None
@@ -143,10 +169,10 @@ class LotConstraints:
 
 @dataclass(frozen=True)
 class HedgeReport:
-    h_star: float  # continuous optimal hedge units of index per unit exposure
-    lots: int  # integer lots after rounding + clamping to constraints
-    h_realized: float  # lots * multiplier -- what the integer position actually achieves
-    hedge_effectiveness: float  # 1 - Var(L + h_realized*X) / Var(L)
+    h_star: float  # optimal position in rupees per mm, before rounding. Positive = buy
+    lots: int  # whole lots after rounding and limits. Positive = buy, negative = sell
+    h_realized: float  # lots * multiplier: the position actually taken
+    hedge_effectiveness: float  # 1 - Var(L - h_realized * X) / Var(L)
     residual_variance: float
     do_nothing_variance: float  # Var(L): the "do-nothing" comparison SPEC asks for
     # fraction of residual variance attributable to basis risk vs MV rounding error
@@ -172,14 +198,14 @@ def min_variance_hedge(
 
     var_index = float(np.var(index, ddof=1))
     var_exposure = float(np.var(exposure, ddof=1))
-    h_star = 0.0 if var_index == 0 else -float(np.cov(exposure, index, ddof=1)[0, 1]) / var_index
+    h_star = 0.0 if var_index == 0 else float(np.cov(exposure, index, ddof=1)[0, 1]) / var_index
 
     min_lots, max_lots = constraints.lot_bounds()
     lots_continuous = h_star / multiplier if multiplier != 0 else 0.0
     lots = int(np.clip(round(lots_continuous), min_lots, max_lots))
     h_realized = lots * multiplier
 
-    hedged = exposure + h_realized * index
+    hedged = exposure - h_realized * index
     residual_variance = float(np.var(hedged, ddof=1))
     hedge_effectiveness = 0.0 if var_exposure == 0 else 1.0 - residual_variance / var_exposure
 
@@ -188,7 +214,7 @@ def min_variance_hedge(
     # CONTINUOUS, unconstrained optimum -- the best any integer-lot
     # position could ever do) versus the extra slack introduced by
     # rounding/clamping to a feasible integer lot count.
-    hedged_at_h_star = exposure + h_star * index
+    hedged_at_h_star = exposure - h_star * index
     residual_at_h_star = float(np.var(hedged_at_h_star, ddof=1))
     basis_contribution = (
         1.0 if residual_variance == 0 else min(1.0, residual_at_h_star / residual_variance)

@@ -113,3 +113,12 @@ def test_enso_climatology_uses_matching_group_when_large_enough(rng: np.random.G
     )
     assert fd.params["used_fallback"] == 0.0
     assert set(np.unique(fd.samples)) <= {10.0, 20.0, 30.0}
+
+
+def test_the_gamma_fit_does_not_collapse_onto_the_smallest_value() -> None:
+    """SciPy's own starting point ends on a spike beside the minimum for this sample: a
+    mean of 340 for data that average 987."""
+    data = np.round(np.random.default_rng(17).gamma(7.0, 125.0, size=75) + 100.0, 2)
+    fitted = fit_gamma(data, rng=np.random.default_rng(0)).params
+    mean = fitted["loc"] + fitted["shape"] * fitted["scale"]
+    assert abs(mean - data.mean()) < 0.05 * data.mean()

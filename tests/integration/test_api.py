@@ -23,6 +23,7 @@ def test_health_returns_ok_envelope() -> None:
     assert body["meta"]["disclaimer"] == "Research analytics. Not investment advice."
 
 
+@pytest.mark.needs_data
 def test_health_data_reports_real_source_freshness() -> None:
     resp = client.get("/v1/health/data")
     assert resp.status_code == 200
@@ -59,16 +60,17 @@ def test_get_contract_spec_unknown_code_returns_problem_json() -> None:
     assert body["type"] == "mq/unknown-series"
 
 
+@pytest.mark.needs_data
 def test_get_valuation_returns_real_burn_result() -> None:
     resp = client.get(
-        "/v1/series/RAINCHNNAI-OCT26/valuation", params={"method": "burn", "measure": "P"}
+        "/v1/series/RAINCHNNAI-DEC26/valuation", params={"method": "burn", "measure": "P"}
     )
     assert resp.status_code == 200
     data = resp.json()["data"]
-    assert data["series_id"] == "RAINCHNNAI-OCT26"
+    assert data["series_id"] == "RAINCHNNAI-DEC26"
     assert data["method"] == "burn"
     assert data["fair_value"] is not None
-    assert data["n_paths"] == 31  # real burn sample size (M4)
+    assert data["n_paths"] == 75  # one per season, 1951 to 2025; `mq run daily` writes it
 
 
 def test_get_valuation_unknown_series_returns_problem_json() -> None:
@@ -77,6 +79,7 @@ def test_get_valuation_unknown_series_returns_problem_json() -> None:
     assert resp.json()["type"] == "mq/unknown-series"
 
 
+@pytest.mark.needs_data
 def test_compare_valuations_returns_both_real_methods() -> None:
     resp = client.get("/v1/series/RAINCHNNAI-OCT26/valuations/compare")
     assert resp.status_code == 200
@@ -85,6 +88,7 @@ def test_compare_valuations_returns_both_real_methods() -> None:
     assert "dist/P" in by_method
 
 
+@pytest.mark.needs_data
 def test_ledger_verify_passes_on_the_real_chain() -> None:
     resp = client.get("/v1/ledger/verify")
     assert resp.status_code == 200
@@ -94,6 +98,7 @@ def test_ledger_verify_passes_on_the_real_chain() -> None:
     assert data["breaks"] == []
 
 
+@pytest.mark.needs_data
 def test_list_ledger_returns_real_rows() -> None:
     resp = client.get("/v1/ledger")
     assert resp.status_code == 200
@@ -112,6 +117,7 @@ def test_list_ledger_filters_by_series() -> None:
     assert resp_empty.json()["data"]["rows"] == []
 
 
+@pytest.mark.needs_data
 def test_get_index_path_returns_real_index_values() -> None:
     resp = client.get("/v1/series/RAINCHNNAI-OCT26/index")
     assert resp.status_code == 200
@@ -128,6 +134,7 @@ def test_get_index_path_unknown_series_is_404() -> None:
     assert resp.json()["type"] == "mq/unknown-series"
 
 
+@pytest.mark.needs_data
 def test_get_quotes_returns_real_rows_for_a_series_with_real_bhavcopy_data() -> None:
     """RAINCHNNAI-OCT26 has 2 real bhavcopy rows, manually downloaded and
     ingested via `mq run bhavcopy` (2026-10-11, docs/methods/mpr.md §6)
@@ -152,6 +159,7 @@ def test_get_quotes_returns_empty_not_error_for_a_series_with_no_real_bhavcopy_d
     assert resp.json()["data"]["quotes"] == []
 
 
+@pytest.mark.needs_data
 def test_get_mpr_returns_real_points_for_a_series_with_real_calibration() -> None:
     """RAINCHNNAI-OCT26 has 4 real mpr_estimates rows (wang+esscher x 2
     real settlement dates, docs/methods/mpr.md §6) -- the first real,
@@ -171,6 +179,7 @@ def test_get_mpr_returns_empty_not_error_for_a_series_with_no_real_calibration()
     assert resp.json()["data"]["points"] == []
 
 
+@pytest.mark.needs_data
 def test_get_forecast_returns_real_ledger_rows() -> None:
     resp = client.get("/v1/series/RAINCHNNAI-OCT26/forecast")
     assert resp.status_code == 200
@@ -192,6 +201,7 @@ def test_get_forecast_filters_by_model_id() -> None:
     assert resp.status_code == 404
 
 
+@pytest.mark.needs_data
 def test_get_basis_returns_real_geojson_grid_and_caches_by_request() -> None:
     """A real, on-demand M10 basis-engine run for RAINCHNNAI -- the same
     computation docs/methods/basis.md reports (12 real cells in the
@@ -221,6 +231,7 @@ def test_get_basis_returns_real_geojson_grid_and_caches_by_request() -> None:
     assert second_call_s < max(1.0, first_call_s / 5)
 
 
+@pytest.mark.needs_data
 def test_post_hedge_returns_real_min_variance_and_cvar95() -> None:
     """Real M9 optimisers against a real candidate location's real IMD
     rainfall and the real RAINCHNNAI official index -- the same
@@ -265,24 +276,22 @@ def test_post_hedge_unknown_series_is_404() -> None:
     assert resp.json()["type"] == "mq/unknown-series"
 
 
-def test_post_hedge_unconstrained_hits_the_documented_degenerate_cvar_case() -> None:
-    """Real finding (docs/methods/hedge.md): the real RAINCHNNAI index
-    is positive in all 31 historical seasons, so an unconstrained
-    CVaR95 minimization has no interior optimum -- it wants to short
-    without limit, landing at LotConstraints' own 10,000-lot fallback.
-    The API must reproduce this real behavior, not mask it."""
+@pytest.mark.needs_data
+def test_post_hedge_without_limits_has_a_finite_answer_on_the_right_side() -> None:
+    """A business that loses money when it rains buys, and not without limit."""
     resp = client.post(
         "/v1/hedge",
-        json={"series_id": "RAINCHNNAI-OCT26", "location_lat": 13.25, "location_lon": 80.0},
+        json={"series_id": "RAINCHNNAI-DEC26", "location_lat": 13.25, "location_lon": 80.0},
     )
     assert resp.status_code == 200
-    cvar95 = resp.json()["data"]["cvar95"]
-    assert (
-        abs(cvar95["lots"]) == 10_000
-    )  # hit the unconstrained fallback cap, not an interior optimum
+    data = resp.json()["data"]
+    assert 0 < data["min_variance"]["lots"] < 200
+    assert 0 < data["cvar95"]["lots"] < 200
+    assert data["cvar95"]["cvar_95"] < data["cvar95"]["do_nothing_cvar_95"]
 
 
-def test_post_hedge_with_constraints_avoids_the_degenerate_case() -> None:
+@pytest.mark.needs_data
+def test_post_hedge_respects_the_order_limit() -> None:
     resp = client.post(
         "/v1/hedge",
         json={
@@ -297,6 +306,7 @@ def test_post_hedge_with_constraints_avoids_the_degenerate_case() -> None:
     assert abs(cvar95["lots"]) <= 20
 
 
+@pytest.mark.needs_data
 def test_post_hedge_caches_by_request_hash() -> None:
     body = {
         "series_id": "RAINCHNNAI-OCT26",
@@ -317,6 +327,7 @@ def test_post_hedge_caches_by_request_hash() -> None:
     assert second_s < max(0.5, first_s / 3)
 
 
+@pytest.mark.needs_data
 def test_post_parametric_design_returns_real_optimized_cover() -> None:
     """Real M11 optimize_cover against a real candidate location's real
     loss sample and the real RAINCHNNAI official index -- the same case
@@ -363,6 +374,7 @@ def test_post_parametric_design_unknown_series_is_404() -> None:
     assert resp.json()["type"] == "mq/unknown-series"
 
 
+@pytest.mark.needs_data
 def test_post_parametric_design_caches_by_request_hash() -> None:
     body = {
         "series_id": "RAINCHNNAI-OCT26",
@@ -384,6 +396,7 @@ def test_post_parametric_design_caches_by_request_hash() -> None:
     assert second_s < max(0.5, first_s / 3)
 
 
+@pytest.mark.needs_data
 def test_post_scenarios_run_returns_real_structural_delta_gamma() -> None:
     """Real M11 scenario lab against a real fitted chain model (M5.1/
     M5.2) and the real official index's own observed_to_date (pulled
@@ -410,6 +423,7 @@ def test_post_scenarios_run_returns_real_structural_delta_gamma() -> None:
         )
 
 
+@pytest.mark.needs_data
 def test_post_scenarios_run_historical_analog_uses_real_2015_oni_dmi() -> None:
     """SPEC's own real 2015 Chennai-floods analog -- a real historical
     year's ONI/DMI, not an illustrative override."""
@@ -443,6 +457,7 @@ def test_post_scenarios_run_rejects_n_paths_above_spec_cap() -> None:
     assert resp.status_code == 422
 
 
+@pytest.mark.needs_data
 def test_post_scenarios_run_caches_by_request_hash() -> None:
     body = {"series_id": "RAINCHNNAI-OCT26", "shocks": ["cloudburst"], "n_paths": 5000}
     t0 = time.time()
@@ -458,6 +473,7 @@ def test_post_scenarios_run_caches_by_request_hash() -> None:
     assert second_s < max(0.5, first_s / 3)
 
 
+@pytest.mark.needs_data
 def test_get_greeks_returns_real_structural_delta_gamma() -> None:
     """Real M9 Greeks against a real fitted chain model. delta=1.0/
     gamma=0 exactly is the real structural finding docs/methods/
@@ -488,10 +504,11 @@ def test_get_greeks_rejects_n_paths_above_spec_cap() -> None:
     assert resp.status_code == 422
 
 
+@pytest.mark.needs_data
 def test_get_track_record_reproduces_real_m7_backtest_numbers_and_caches() -> None:
     """Real M7 5-rung walk-forward backtest against real IMD rainfall +
     real ONI/DMI -- must reproduce the exact real numbers
-    docs/methods/forecasting.md reports (mean_crps=156.44 for
+    docs/methods/forecasting.md reports (mean_crps=129.95 for
     clim_baseline, confirmed by two independently-run .scratch scripts
     this session), not just plausible-looking ones. Genuinely slow
     uncached (~40-50s, this is the whole point of the endpoint), so
@@ -502,7 +519,7 @@ def test_get_track_record_reproduces_real_m7_backtest_numbers_and_caches() -> No
     assert resp.status_code == 200
     data = resp.json()["data"]
     assert data["contract_code"] == "RAINCHNNAI"
-    assert data["n_training_years"] == 31
+    assert data["n_training_years"] == 75
     rungs = {r["model_id"]: r for r in data["rungs"]}
     assert set(rungs) == {
         "clim_baseline",
@@ -510,12 +527,13 @@ def test_get_track_record_reproduces_real_m7_backtest_numbers_and_caches() -> No
         "analog_v1",
         "lgbm_q_v1",
         "lgbm_q_cqr_v1",
+        "soft_enso_iod_v1",
     }
-    assert rungs["clim_baseline"]["mean_crps"] == pytest.approx(156.44, abs=0.5)
+    assert rungs["clim_baseline"]["mean_crps"] == pytest.approx(129.95, abs=0.5)
     assert rungs["clim_baseline"]["crpss_vs_baseline"] is None
     # M7's own real, honestly-reported finding: every newer rung
-    # underperforms climatology at n=31 seasons -- must still hold.
-    for model_id in ["enso_clim_v1", "analog_v1", "lgbm_q_v1", "lgbm_q_cqr_v1"]:
+    # underperforms climatology at 65 tested seasons -- must still hold.
+    for model_id in set(rungs) - {"clim_baseline"}:
         assert rungs[model_id]["crpss_vs_baseline"] < 0
     for r in rungs.values():
         assert sum(r["pit_histogram"]["counts"]) == r["n_predictions"]
@@ -528,6 +546,7 @@ def test_get_track_record_reproduces_real_m7_backtest_numbers_and_caches() -> No
     assert second_s < max(1.0, first_s / 5)
 
 
+@pytest.mark.needs_data
 def test_get_analog_years_returns_real_selection_and_caches() -> None:
     """SPEC §10 page 3's "analog-years table" (M7's own stated live-row
     gap) -- a real on-demand re-run of just `analog_v1`'s selection
@@ -559,11 +578,23 @@ def test_get_analog_years_returns_real_selection_and_caches() -> None:
     assert second_s < max(1.0, first_s / 5)
 
 
+@pytest.mark.needs_data
+def test_get_analog_years_never_fails_on_a_day_without_rainfall_yet() -> None:
+    """IMD publishes a day behind, so asking for a day it has not reached is normal. It was
+    a 500 until 26 December 2026."""
+    url = "/v1/series/RAINCHNNAI-OCT26/forecast/analog-years"
+    assert client.get(url).status_code in (200, 503)
+    missing = client.get(url, params={"as_of": "2027-12-30"})
+    assert missing.status_code == 503
+    assert missing.json()["type"] == "mq/stale-data"
+
+
 def test_get_analog_years_unknown_series_is_404() -> None:
     resp = client.get("/v1/series/NOPE-OCT26/forecast/analog-years")
     assert resp.status_code == 404
 
 
+@pytest.mark.needs_data
 def test_get_lineage_assembles_real_provenance() -> None:
     """Real lineage for RAINCHNNAI-OCT26: the real spec version/source
     IDs, real valuations (burn+dist, both with a real, honestly-null

@@ -10,6 +10,7 @@ import typer
 from mq.api.warm import warm_cache
 from mq.pipelines.daily import run_daily
 from mq.pipelines.dq import DQGateFailedError
+from mq.pipelines.imd import PARQUET_DIR, write_rain_grid_year
 from mq.pipelines.ncdex import write_market_quotes
 
 app = typer.Typer(help="Run the real daily/backfill ingestion pipeline.", no_args_is_help=True)
@@ -85,3 +86,17 @@ def warm_cache_cmd(
     typer.echo(f"\n{len(results) - len(failed)}/{len(results)} warmed cleanly.")
     if failed:
         raise typer.Exit(code=1)
+
+
+@app.command("backfill")
+def backfill(
+    first: int = typer.Option(1951, "--from", help="First year."),
+    last: int = typer.Option(2025, "--to", help="Last year."),
+) -> None:
+    """Download IMD's daily rainfall grid, one year at a time, skipping years already
+    here. Each year is checked for gaps before it is kept."""
+    for year in range(first, last + 1):
+        if (PARQUET_DIR / "source=imd" / f"year={year}" / "rain_grid.parquet").exists():
+            typer.echo(f"{year}: already here")
+            continue
+        typer.echo(f"{year}: {write_rain_grid_year(year)}")

@@ -41,21 +41,14 @@ from mq.api.common import (
     official_index_values,
 )
 from mq.db.session import session_scope
-from mq.forecasting.analog import analog_forecast
-from mq.forecasting.climatology import enso_conditioned_remaining_rain_forecast
-from mq.forecasting.conformal import cqr_forecast_samples, fit_cqr_quantile_model
-from mq.forecasting.evaluate import climatology_baseline_forecast, walk_forward_backtest
+from mq.forecasting.evaluate import crpss, season_bootstrap_crpss
 from mq.forecasting.features import build_training_rows
-from mq.forecasting.lgbm_quantile import (
-    FEATURE_COLS,
-    fit_lgbm_quantile_model,
-    lgbm_forecast_samples,
-)
+from mq.forecasting.ladder import run_ladder
 from mq.pricing.burn import build_burn_sample, compute_burn_stats
 from mq.pricing.selection import rolling_origin_cv, select_best_distribution
 from mq.risk.basis import basis_grid, local_index_series, to_geojson
 from mq.risk.cvar import minimize_cvar_hedge
-from mq.risk.hedge import LotConstraints, delivery_rider_income_loss, min_variance_hedge
+from mq.risk.hedge import LotConstraints, min_variance_hedge, season_exposure
 from mq.risk.parametric import optimize_cover
 from mq.specs.contract import ContractSpec
 
@@ -64,7 +57,6 @@ CONTRACT_CODE = "RAINCHNNAI"
 # weakest-correlation cell, 13.50N 79.75E) -- not a fresh choice here.
 CASE_STUDY_LAT = 13.50
 CASE_STUDY_LON = 79.75
-MIN_TRAIN_YEARS = 10
 
 
 def _json_default(obj: object) -> object:
@@ -106,81 +98,25 @@ def reproduce_burn_distribution(
 def reproduce_forecasting_backtest(
     spec: ContractSpec, rain_grid: pl.DataFrame, climate_idx: pl.DataFrame
 ) -> dict[str, Any]:
-    """M7: real 5-rung walk-forward backtest -- same protocol
-    `/v1/track-record` runs live, same numbers
-    `docs/methods/forecasting.md` reports."""
+    """The forecasting contest, exactly as the API and the public site run it
+    (`docs/methods/forecasting.md`)."""
     rows = build_training_rows(spec, rain_grid, climate_idx, BASIS_YEARS)
-
-    def model_enso(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        return np.array(
-            enso_conditioned_remaining_rain_forecast(
-                table, target_year=target_year, issue_date=issue_date
-            ).sample_values
-        )
-
-    def model_analog(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        return np.array(
-            analog_forecast(
-                table, target_year=target_year, issue_date=issue_date, k=5
-            ).sample_values
-        )
-
-    lgbm_cache: dict[int, Any] = {}
-    cqr_cache: dict[int, Any] = {}
-    rng_lgbm = np.random.default_rng(10)
-    rng_cqr = np.random.default_rng(11)
-
-    def model_lgbm(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        target_row = table.filter(pl.col("year") == target_year)
-        if target_row.height == 0:
-            raise ValueError("not enough data")
-        if target_year not in lgbm_cache:
-            train = table.filter(pl.col("year") != target_year)
-            if train["year"].n_unique() < 4:
-                raise ValueError("not enough data")
-            lgbm_cache[target_year] = fit_lgbm_quantile_model(train)
-        features = target_row.select(FEATURE_COLS).to_numpy()[0]
-        return lgbm_forecast_samples(lgbm_cache[target_year], features, rng=rng_lgbm, n_samples=500)
-
-    def model_cqr(table: pl.DataFrame, target_year: int, issue_date: date) -> np.ndarray:
-        target_row = table.filter(pl.col("year") == target_year)
-        if target_row.height == 0:
-            raise ValueError("not enough data")
-        if target_year not in cqr_cache:
-            train = table.filter(pl.col("year") != target_year)
-            if train["year"].n_unique() < 4:
-                raise ValueError("not enough data")
-            cqr_cache[target_year] = fit_cqr_quantile_model(train, seed=target_year)
-        features = target_row.select(FEATURE_COLS).to_numpy()[0]
-        return cqr_forecast_samples(cqr_cache[target_year], features, rng=rng_cqr, n_samples=500)
-
-    clim_result = walk_forward_backtest(
-        rows,
-        climatology_baseline_forecast,
-        model_id="clim_baseline",
-        min_train_years=MIN_TRAIN_YEARS,
-    )
-    rungs = {"clim_baseline": clim_result}
-    for model_fn, model_id in [
-        (model_enso, "enso_clim_v1"),
-        (model_analog, "analog_v1"),
-        (model_lgbm, "lgbm_q_v1"),
-        (model_cqr, "lgbm_q_cqr_v1"),
-    ]:
-        rungs[model_id] = walk_forward_backtest(
-            rows, model_fn, model_id=model_id, min_train_years=MIN_TRAIN_YEARS
-        )
-
+    results = run_ladder(rows, workers=3)
+    baseline = results[0]
     return {
         "n_training_rows": rows.height,
         "n_training_years": rows["year"].n_unique(),
+        "n_test_years": len(baseline.crps_by_year),
         "rungs": {
-            k: {
-                "model_id": v.model_id,
-                "n_predictions": v.n_predictions,
-                "mean_crps": v.mean_crps,
+            r.model_id: {
+                "model_id": r.model_id,
+                "n_predictions": r.n_predictions,
+                "mean_crps": r.mean_crps,
+                "crpss": crpss(r.mean_crps, baseline.mean_crps),
+                "crpss_90": list(season_bootstrap_crpss(r, baseline)),
+                "coverage": {str(k): v for k, v in r.coverage_by_level.items()},
             }
-            for k, v in rungs.items()
+            for r in results
         },
     }
 
@@ -199,24 +135,25 @@ def _case_study_arrays(
 
 
 def reproduce_hedge_case_study(spec: ContractSpec, rain_grid: pl.DataFrame) -> dict[str, Any]:
-    """M9: the real synthetic Chennai delivery-rider case study
-    (`docs/methods/hedge.md`) -- min-variance + CVaR95 against the real
-    official index. `max_loss=500,000` and the lot constraints below
-    are `docs/methods/hedge.md`'s own stated real-run values (its own
-    plain-default exposure rounds to 0 lots -- a documented finding,
-    not this script's bug)."""
+    """A delivery business near Chennai that loses up to Rs 10 lakh in a very wet
+    season, hedged with whole lots at a fair price (`docs/methods/hedge.md`)."""
     local_arr, index_arr, common_years = _case_study_arrays(spec, rain_grid)
     multiplier = float(spec.multiplier_inr_per_point)
-    exposure_fn = delivery_rider_income_loss(max_loss=500_000.0)
-    exposure_arr = exposure_fn(local_arr - local_arr.min())
-    constraints = LotConstraints(max_order_lots=20, margin_budget=100_000.0, margin_per_lot=2_000.0)
+    exposure_arr = season_exposure("delivery_rider", normal_mm=float(local_arr.mean()))(local_arr)
+    futures_price = float(index_arr.mean())
+    constraints = LotConstraints(max_order_lots=50)
 
     mv = min_variance_hedge(exposure_arr, index_arr, multiplier=multiplier, constraints=constraints)
     cvar = minimize_cvar_hedge(
-        exposure_arr, index_arr, multiplier=multiplier, constraints=constraints
+        exposure_arr,
+        index_arr,
+        multiplier=multiplier,
+        futures_price=futures_price,
+        constraints=constraints,
     )
 
     return {
+        "futures_price": futures_price,
         "n_years": len(common_years),
         "location": {"lat": CASE_STUDY_LAT, "lon": CASE_STUDY_LON},
         "min_variance": asdict(mv),
@@ -225,28 +162,10 @@ def reproduce_hedge_case_study(spec: ContractSpec, rain_grid: pl.DataFrame) -> d
 
 
 def reproduce_parametric_case_study(spec: ContractSpec, rain_grid: pl.DataFrame) -> dict[str, Any]:
-    """M11: the real synthetic Chennai delivery-rider parametric-cover
-    case study (`docs/methods/parametric.md`).
-
-    **Real discrepancy found reproducing this, not silently copied
-    over**: this exact setup (plain-default `delivery_rider_income_loss`,
-    loss threshold at the empirical P75, same location/years) reproduces
-    `docs/methods/parametric.md`'s stated optimized
-    trigger/slope/limit/premium/payout-years *exactly* -- confirmed
-    both here and by calling the live `/v1/parametric/design` endpoint
-    directly. But the *basis-failure-probability* figure it reports
-    (0.0 for both no-cover and optimized, not the written-up
-    0.258 -> 0.032) does not match, currently, on this real data: ~84%
-    of this location's 31 real loss values saturate at exactly
-    `max_loss` under the default `saturation_mm=200`, so the P75
-    threshold itself lands on that same saturated value, and strict
-    `>` comparison (`mq.risk.parametric.basis_failure_probability`)
-    never counts a tied value as "exceeding" its own threshold. Reported
-    honestly below rather than overwritten with the stale written-up
-    number -- see the preprint's own limitations section."""
+    """The same business buying a cover that pays when the index passes a trigger
+    (`docs/methods/parametric.md`)."""
     local_arr, index_arr, common_years = _case_study_arrays(spec, rain_grid)
-    exposure_fn = delivery_rider_income_loss()
-    loss_arr = exposure_fn(local_arr - local_arr.min())
+    loss_arr = season_exposure("delivery_rider", normal_mm=float(local_arr.mean()))(local_arr)
     loss_threshold = float(np.quantile(loss_arr, 0.75))
     # Restricted to the index's own median-to-max (M11's real finding:
     # an unrestricted grid finds a degenerate near-always-pay cover).
@@ -277,12 +196,6 @@ def reproduce_parametric_case_study(spec: ContractSpec, rain_grid: pl.DataFrame)
             "basis_failure_probability": result.basis_failure_probability,
             "converged": result.converged,
         },
-        "note": (
-            "basis_failure_probability reproduces as 0.0 here, not the "
-            "0.258/0.032 docs/methods/parametric.md states, because "
-            "most years saturate at exactly the P75 threshold under "
-            "strict '>' comparison -- see this function's own docstring"
-        ),
     }
 
 

@@ -34,6 +34,7 @@ index:
     source_id: ncdex_product_note_rainchnnai_2026
     base_period_start_year: 1971
     base_period_end_year: 2020
+    season_total_mm: 998.25
     table_object_key: null # day-by-day LPA table not yet ingested as data — M3
   period_start: { month: 9, day: 1 } # NE monsoon season LPA anchor: 998.25mm
   period_end: { month: 12, day: 31 }

@@ -1,47 +1,28 @@
-"""CVaR95 hedge optimisation, CVaR half of SPEC §7.9's hedge optimiser.
+"""CVaR hedge optimisation, the tail risk half of SPEC §7.9's hedge optimiser.
 
-Solved via `scipy.optimize.linprog`'s HiGHS backend — the literal
-solver SPEC names ("Rockafellar-Uryasev LP via cvxpy/HiGHS"), already
-available through the existing scipy dependency (its default `method`
-in this scipy version), so no new dependency (cvxpy) is added for this.
+Finds the position that makes the average of the worst 5% of outcomes as small
+as possible, by the Rockafellar and Uryasev linear program, solved with HiGHS
+through scipy.
 
-The Rockafellar-Uryasev formulation minimizes CVaR_alpha of the hedged
-loss `L + h*X` over the hedge ratio `h`, jointly with the auxiliary
-VaR/shortfall variables it introduces:
+With L the weather loss, X the index at settlement, F the futures price and q
+the position in rupees per mm (positive = buy, see `mq.risk.hedge`):
 
-    minimize_{h, zeta, u}  zeta + 1/((1-alpha)*N) * sum(u_i)
-    s.t.                   u_i >= (L_i + h*X_i) - zeta   for each scenario i
-                            u_i >= 0
-                            h_min <= h <= h_max
+    minimise    z + 1 / ((1 - alpha) N) * sum(u_i)
+    subject to  u_i >= L_i - q (X_i - F) - z,   u_i >= 0,   q_min <= q <= q_max
 
-At the optimum, `zeta` is the VaR_alpha of the hedged loss and the
-objective value is its CVaR_alpha — this is what makes the problem
-linear despite CVaR itself being defined via a quantile.
+At the optimum z is the VaR and the objective is the CVaR.
 
-**Integer lots**: SPEC allows "enumeration over feasible lots (cap
-small)" as an alternative to a full MILP. Solving the continuous LP
-once, then evaluating the *exact* empirical CVaR directly on the
-scenarios for a small neighborhood of candidate integer lot counts
-around that continuous optimum, is cheap at this scale and avoids
-needing a MILP solver (another dependency) for what SPEC itself treats
-as an acceptable shortcut.
+**F has to be there.** Until 26 Dec 2026 this module left it out and scored a
+position at q * X, as if the hedger were paid the whole index instead of the
+difference from the price they traded at. The rain index is always positive, so
+under that error a bigger position always looked better, and the project reported
+"the optimal hedge is unlimited, because the index has never been negative" as a
+finding about this market. It was a finding about the bug. With F included, some
+seasons settle above the price and some below, a bigger position hurts in one of
+them, and the problem has an ordinary interior answer. See docs/methods/hedge.md.
 
-**Why `constraints` (bounding `h`) is load-bearing here, not just a
-risk-management nicety**: unlike variance, which is quadratic in `h`
-and always has a unique interior minimum, CVaR minimization can be
-genuinely *unbounded* when the index's sign doesn't vary across the
-scenario set. If `X_i > 0` for every scenario, shorting the hedge
-ever more aggressively (`h -> -inf`) keeps improving every single
-scenario's hedged loss without limit — there's no scenario whose sign
-would eventually make that worse, so nothing stops the LP from running
-to whatever `h_min` the bounds impose (found empirically while writing
-this module's tests: an all-positive, perfectly-correlated synthetic
-index hit the unconstrained default bound rather than any interior
-optimum). A real rainfall deviation index, which genuinely takes both
-signs across a multi-year scenario set, doesn't have this degeneracy —
-but `LotConstraints`' bounds (from `max_order_lots`, `position_limit_lots`,
-margin/notional caps) are what keep the problem well-posed in general,
-not merely what keeps the answer "reasonable."
+Lots are whole numbers. The continuous problem is solved once and the exact
+empirical CVaR is then followed downhill, lot by lot, to the best whole number.
 """
 
 from __future__ import annotations
@@ -56,8 +37,8 @@ from mq.risk.hedge import LotConstraints
 
 @dataclass(frozen=True)
 class CvarHedgeReport:
-    h_star: float  # continuous LP optimum
-    lots: int
+    h_star: float  # continuous LP optimum, rupees per mm. Positive = buy
+    lots: int  # positive = buy, negative = sell
     h_realized: float
     cvar_95: float  # CVaR of the realized (integer-lot) hedged loss
     do_nothing_cvar_95: float
@@ -79,9 +60,9 @@ def minimize_cvar_hedge(
     index: np.ndarray,
     *,
     multiplier: float,
+    futures_price: float,
     alpha: float = 0.95,
     constraints: LotConstraints | None = None,
-    lot_search_radius: int = 3,
 ) -> CvarHedgeReport:
     if len(exposure) != len(index):
         raise ValueError("exposure and index must have the same length")
@@ -89,6 +70,7 @@ def minimize_cvar_hedge(
     if n < 2:
         raise ValueError("need at least 2 scenarios")
     constraints = constraints or LotConstraints()
+    move = index - futures_price  # what one rupee per mm of long position earns
     min_lots, max_lots = constraints.lot_bounds()
     h_min, h_max = min_lots * multiplier, max_lots * multiplier
 
@@ -98,9 +80,9 @@ def minimize_cvar_hedge(
     c[1] = 1.0
     c[2:] = 1.0 / ((1 - alpha) * n)
 
-    # u_i >= L_i + h*X_i - zeta  <=>  h*X_i - zeta - u_i <= -L_i
+    # u_i >= L_i - h*move_i - zeta  <=>  -h*move_i - zeta - u_i <= -L_i
     A_ub = np.zeros((n, n_vars))
-    A_ub[:, 0] = index
+    A_ub[:, 0] = -move
     A_ub[:, 1] = -1.0
     for i in range(n):
         A_ub[i, 2 + i] = -1.0
@@ -113,24 +95,24 @@ def minimize_cvar_hedge(
         raise RuntimeError(f"CVaR LP failed to solve: {result.message}")
     h_star = float(result.x[0])
 
-    center_lots = round(h_star / multiplier) if multiplier != 0 else 0
-    candidates = [
-        lots
-        for lots in range(center_lots - lot_search_radius, center_lots + lot_search_radius + 1)
-        if min_lots <= lots <= max_lots
-    ]
-    if not candidates:
-        candidates = [int(np.clip(center_lots, min_lots, max_lots))]
+    def realised(lots: int) -> float:
+        return empirical_cvar(exposure - lots * multiplier * move, alpha)
 
-    best_lots = candidates[0]
-    best_cvar = empirical_cvar(exposure + best_lots * multiplier * index, alpha)
-    for lots in candidates[1:]:
-        cvar = empirical_cvar(exposure + lots * multiplier * index, alpha)
-        if cvar < best_cvar:
-            best_lots, best_cvar = lots, cvar
+    # The LP counts a fraction of a season in the tail and the empirical CVaR a whole
+    # number, so their best positions can be several lots apart. The empirical CVaR is
+    # convex in the position, so stepping until it stops falling finds the best lot.
+    best_lots = round(h_star / multiplier) if multiplier != 0 else 0
+    best_lots = max(min_lots, min(max_lots, best_lots))
+    best_cvar = realised(best_lots)
+    for step in (1, -1):
+        while min_lots <= best_lots + step <= max_lots:
+            cvar = realised(best_lots + step)
+            if cvar >= best_cvar:
+                break
+            best_lots, best_cvar = best_lots + step, cvar
 
     h_realized = best_lots * multiplier
-    hedged_losses = exposure + h_realized * index
+    hedged_losses = exposure - h_realized * move
     var_95 = float(np.quantile(hedged_losses, alpha))
 
     return CvarHedgeReport(

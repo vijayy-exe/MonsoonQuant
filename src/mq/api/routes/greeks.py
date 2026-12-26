@@ -29,6 +29,7 @@ from mq.api.common import (
     load_rain_grid,
     load_resolved_spec,
     official_index_values,
+    season_spread,
 )
 from mq.api.deps import get_db
 from mq.api.errors import infeasible_hedge, unknown_series
@@ -36,7 +37,6 @@ from mq.api.schemas.envelope import Envelope, Meta
 from mq.db.models import Contract, IndexValue
 from mq.index.lpa import DailyLPA
 from mq.pricing.simulator_glm import ChainModel
-from mq.pricing.simulator_ref import SimRequest, calibrate_overdispersion_sd
 from mq.risk.greeks import GreekResult, delta, gamma, theta_climatological_day, theta_no_rain_day
 
 router = APIRouter(prefix="/v1/series", tags=["series"])
@@ -68,21 +68,7 @@ def _get_or_fit_model(
 
     official_values = official_index_values(spec, rain_grid)
     target_sd = float(np.std(list(official_values.values()), ddof=1))
-    template_start = as_of + timedelta(days=1)
-    sigma = calibrate_overdispersion_sd(
-        model,
-        daily_lpa,
-        SimRequest(
-            n_paths=4000,
-            start_date=template_start,
-            n_days=91,
-            seed=42,
-            observed_to_date=0.0,
-            start_state=1,
-            covariates=[mean_oni, mean_dmi],
-        ),
-        target_seasonal_total_sd=target_sd,
-    )
+    sigma = season_spread(spec, model, daily_lpa, [mean_oni, mean_dmi], target_sd)
     entry: _ModelCacheEntry = (model, daily_lpa, mean_oni, mean_dmi, sigma, climate_idx)
     _model_cache[cache_key] = entry
     return entry

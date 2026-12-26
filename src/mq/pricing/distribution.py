@@ -31,8 +31,27 @@ class FittedDistribution:
     logpdf: Callable[[float], float] | None  # None where no density is defined (bootstrap)
 
 
+def _likeliest_fit(
+    family: stats.rv_continuous, data: np.ndarray, start: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    """SciPy's maximum-likelihood fit from its own starting point and from `start`, keeping
+    the likelier. From its own start alone the gamma fit sometimes collapses onto the
+    smallest observation, a third of the way to the data's mean."""
+    shape, loc, scale = start
+    fits = [family.fit(data), family.fit(data, shape, loc=loc, scale=scale)]
+    best = min(fits, key=lambda params: float(family.nnlf(params, data)))
+    return float(best[0]), float(best[1]), float(best[2])
+
+
+def _start_below(data: np.ndarray) -> tuple[float, float, float]:
+    """A location just under the data, with the data's mean and spread above it."""
+    loc = float(data.min() - 0.5 * data.std())
+    return loc, float(data.mean()) - loc, float(data.std())
+
+
 def fit_gamma(data: np.ndarray, *, rng: np.random.Generator) -> FittedDistribution:
-    shape, loc, scale = stats.gamma.fit(data)
+    loc, mean, sd = _start_below(data)
+    shape, loc, scale = _likeliest_fit(stats.gamma, data, ((mean / sd) ** 2, loc, sd**2 / mean))
     dist = stats.gamma(shape, loc=loc, scale=scale)
     return FittedDistribution(
         kind="gamma",
@@ -43,7 +62,8 @@ def fit_gamma(data: np.ndarray, *, rng: np.random.Generator) -> FittedDistributi
 
 
 def fit_lognormal(data: np.ndarray, *, rng: np.random.Generator) -> FittedDistribution:
-    shape, loc, scale = stats.lognorm.fit(data)
+    loc, mean, _ = _start_below(data)
+    shape, loc, scale = _likeliest_fit(stats.lognorm, data, (0.5, loc, mean))
     dist = stats.lognorm(shape, loc=loc, scale=scale)
     return FittedDistribution(
         kind="lognormal",
@@ -54,7 +74,8 @@ def fit_lognormal(data: np.ndarray, *, rng: np.random.Generator) -> FittedDistri
 
 
 def fit_weibull(data: np.ndarray, *, rng: np.random.Generator) -> FittedDistribution:
-    shape, loc, scale = stats.weibull_min.fit(data)
+    loc, mean, _ = _start_below(data)
+    shape, loc, scale = _likeliest_fit(stats.weibull_min, data, (2.0, loc, mean))
     dist = stats.weibull_min(shape, loc=loc, scale=scale)
     return FittedDistribution(
         kind="weibull",

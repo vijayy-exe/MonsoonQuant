@@ -37,6 +37,7 @@ from mq.api.common import (
     load_rain_grid,
     load_resolved_spec,
     official_index_values,
+    season_spread,
 )
 from mq.api.deps import get_db
 from mq.api.errors import infeasible_hedge, unknown_series
@@ -45,7 +46,6 @@ from mq.db.models import Contract, IndexValue
 from mq.index.lpa import DailyLPA
 from mq.pricing.distribution import oni_terciles, season_oni
 from mq.pricing.simulator_glm import ChainModel
-from mq.pricing.simulator_ref import SimRequest, calibrate_overdispersion_sd
 from mq.risk.scenarios import (
     ScenarioShock,
     cloudburst,
@@ -189,22 +189,7 @@ def _get_or_fit_model(
     # demo.py` used, a real calibration against real data.
     official_values = official_index_values(spec, rain_grid)
     target_sd = float(np.std(list(official_values.values()), ddof=1))
-    template_start = as_of + timedelta(days=1)
-    template_end = max(template_start, template_start + timedelta(days=90))
-    sigma = calibrate_overdispersion_sd(
-        model,
-        daily_lpa,
-        SimRequest(
-            n_paths=4000,
-            start_date=template_start,
-            n_days=(template_end - template_start).days + 1,
-            seed=42,
-            observed_to_date=0.0,
-            start_state=1,
-            covariates=[mean_oni, mean_dmi],
-        ),
-        target_seasonal_total_sd=target_sd,
-    )
+    sigma = season_spread(spec, model, daily_lpa, [mean_oni, mean_dmi], target_sd)
 
     # Real per-year ONI (for SPEC §7.12's ENSO-conditioned burn
     # valuation, run_scenario's optional historical_payoffs/year_oni

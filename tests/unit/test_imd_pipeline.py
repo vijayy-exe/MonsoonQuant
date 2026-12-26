@@ -50,6 +50,7 @@ def test_write_rain_grid_year_blocks_publication_on_incomplete_year(tmp_path: Pa
     parquet_dir = tmp_path / "parquet"
     with (
         patch("mq.pipelines.imd.imdlib.get_data", return_value=fake),
+        patch("mq.pipelines.imd.persist_results"),  # a unit test must not need a database
         pytest.raises(DQGateFailedError) as excinfo,
     ):
         write_rain_grid_year(2023, raw_dir=raw_dir, parquet_dir=parquet_dir)

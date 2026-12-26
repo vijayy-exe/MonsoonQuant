@@ -11,25 +11,24 @@ from mq.risk.hedge import (
     delivery_rider_income_loss,
     event_cancellation_loss,
     min_variance_hedge,
+    season_exposure,
 )
 
 
 def test_min_variance_hedge_perfect_correlation_gives_full_effectiveness() -> None:
-    # exposure = index - 5 (slope 1) -> h* = -Cov/Var = -1.0 exactly;
-    # hedged = exposure + (-1)*index = -5 constant -> zero residual
-    # variance -> effectiveness = 1.0 exactly.
+    # The loss rises one for one with the index, so buying one lot cancels it.
     exposure = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
     index = np.array([15.0, 25.0, 35.0, 45.0, 55.0])
 
     result = min_variance_hedge(exposure, index, multiplier=1.0)
 
-    assert result.h_star == pytest.approx(-1.0)
-    assert result.lots == -1
+    assert result.h_star == pytest.approx(1.0)
+    assert result.lots == 1
     assert result.hedge_effectiveness == pytest.approx(1.0)
     assert result.residual_variance == pytest.approx(0.0, abs=1e-9)
 
 
-def test_min_variance_hedge_sign_is_opposite_of_basis_hedge_ratio() -> None:
+def test_min_variance_hedge_agrees_with_basis_hedge_ratio() -> None:
     from mq.risk.basis import compute_basis_stats
 
     exposure = {2020: 10.0, 2021: 20.0, 2022: 30.0, 2023: 40.0, 2024: 50.0}
@@ -39,7 +38,7 @@ def test_min_variance_hedge_sign_is_opposite_of_basis_hedge_ratio() -> None:
     hedge_result = min_variance_hedge(
         np.array(list(exposure.values())), np.array(list(index.values())), multiplier=1.0
     )
-    assert hedge_result.h_star == pytest.approx(-basis_result.hedge_ratio)
+    assert hedge_result.h_star == pytest.approx(basis_result.hedge_ratio)
 
 
 def test_min_variance_hedge_effectiveness_in_zero_one_range() -> None:
@@ -71,12 +70,12 @@ def test_min_variance_hedge_doubling_exposure_doubles_h_star() -> None:
 
 def test_min_variance_hedge_respects_lot_constraints() -> None:
     exposure = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
-    index = np.array([15.0, 25.0, 35.0, 45.0, 55.0])  # h* would be -1.0 lot (unconstrained)
+    index = np.array([15.0, 25.0, 35.0, 45.0, 55.0])  # would buy one lot if allowed
 
     result = min_variance_hedge(
-        exposure, index, multiplier=1.0, constraints=LotConstraints(short_allowed=False)
+        exposure, index, multiplier=1.0, constraints=LotConstraints(long_allowed=False)
     )
-    assert result.lots == 0  # short disallowed -> clamped to 0, not -1
+    assert result.lots == 0
 
 
 def test_lot_constraints_bounds_from_margin_and_notional() -> None:
@@ -126,3 +125,20 @@ def test_exposure_templates_have_expected_direction() -> None:
 def test_min_variance_hedge_rejects_mismatched_lengths() -> None:
     with pytest.raises(ValueError, match="same length"):
         min_variance_hedge(np.array([1.0, 2.0]), np.array([1.0]), multiplier=1.0)
+
+
+def test_whoever_loses_when_it_rains_buys_and_whoever_loses_in_a_drought_sells() -> None:
+    season = np.linspace(400.0, 1800.0, 40)
+    rider = season_exposure("delivery_rider", normal_mm=900.0)(season)
+    farmer = season_exposure("crop_yield", normal_mm=900.0)(season)
+    assert min_variance_hedge(rider, season, multiplier=50.0).lots > 0
+    assert min_variance_hedge(farmer, season, multiplier=50.0).lots < 0
+
+
+def test_season_exposures_vary_from_one_season_to_the_next() -> None:
+    # A loss that is the same every year cannot be hedged.
+    season = np.linspace(300.0, 2000.0, 40)
+    for template in ("delivery_rider", "crop_yield", "event_cancellation", "construction_downtime"):
+        loss = season_exposure(template, normal_mm=900.0, max_loss=100.0)(season)
+        assert loss.min() == pytest.approx(0.0)
+        assert loss.max() == pytest.approx(100.0)

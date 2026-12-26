@@ -19,8 +19,8 @@ What this deliberately does NOT do, and why:
   *future* rows get produced either (the same call M7's live-row work
   already made for the 4 newer rungs). Left alone; revisit explicitly
   if wanted.
-- Export to a public git mirror: no GitHub remote exists (explicit,
-  standing decision -- see docs/STATUS.md).
+- Export to the public repository: run `mq ledger export` and commit the
+  file, because pushing is a decision for a person.
 
 Each step is independent and recorded in the returned report rather
 than raising -- a DQ-gate failure on one dataset (e.g. a bad IMD fetch)
@@ -44,13 +44,17 @@ from mq.api.common import (
 )
 from mq.db.models import Contract
 from mq.db.session import session_scope
+from mq.forecasting.features import station_average_daily_series
 from mq.forecasting.live import build_live_forecasts
 from mq.index.engine import compute_index
+from mq.index.settlement import settlement_view
 from mq.index.writer import write_index_values
 from mq.ledger.writer import write_forecast
 from mq.pipelines.climate_idx import fetch_dmi, fetch_oni, write_climate_idx
 from mq.pipelines.dq import DQGateFailedError, dq09_proxy_index_jump, persist_results
 from mq.pipelines.imd import write_rain_grid_realtime
+from mq.pricing.writer import write_valuation
+from mq.specs.contract import ContractSpec
 
 REAL_CONTRACT_CODES = ["RAINCHNNAI", "RAINMUMBAI"]
 
@@ -89,6 +93,34 @@ def _active_series_ids(contract_code: str) -> list[str]:
     return list(rows)
 
 
+def write_month_prices(spec: ContractSpec, rain_grid: pl.DataFrame, as_of: date) -> int:
+    """One price per listed month that has not settled, each for its own expiry."""
+    if not isinstance(spec.stations, list):
+        raise ValueError(f"{spec.contract_code}: the contract spec is still a draft")
+    daily = station_average_daily_series(rain_grid, spec.stations)
+    with session_scope() as session:
+        listed = session.execute(
+            select(Contract.series_id, Contract.expiry).where(
+                Contract.contract_code == spec.contract_code, Contract.expiry > as_of
+            )
+        ).all()
+    for series_id, expiry in listed:
+        if expiry is None:
+            continue
+        view = settlement_view(spec, daily, as_of=as_of, expiry=expiry)
+        write_valuation(
+            series_id=series_id,
+            as_of_date=as_of,
+            method="burn",
+            measure="P",
+            fair_value=view.fair_value,
+            lo90=view.quantile(0.05),
+            hi90=view.quantile(0.95),
+            n_paths=len(view.years),
+        )
+    return len(listed)
+
+
 def run_daily(as_of: date | None = None) -> DailyRunReport:
     """SPEC §8.1's daily DAG, scoped to what's actually real (see module
     docstring)."""
@@ -122,7 +154,7 @@ def run_daily(as_of: date | None = None) -> DailyRunReport:
         "skipped",
         "reference cell never committed to source; see module docstring",
     )
-    report.add("export_to_git", "skipped", "no public GitHub remote configured")
+    report.add("export_to_git", "skipped", "run `mq ledger export` and commit the file")
 
     if not rain_grid_ok:
         report.add(
@@ -133,9 +165,7 @@ def run_daily(as_of: date | None = None) -> DailyRunReport:
 
     rain_grid = load_combined_rain_grid(effective_as_of)
     climate_idx = load_climate_idx(effective_as_of)
-    data_version = (
-        f"imd-1991-2020-full-plus-2023_n{len(BASIS_YEARS)}_asof-{effective_as_of.isoformat()}"
-    )
+    data_version = f"imd-1951-2025_n{len(BASIS_YEARS)}_asof-{effective_as_of.isoformat()}"
 
     for contract_code in REAL_CONTRACT_CODES:
         series_ids = _active_series_ids(contract_code)
@@ -167,6 +197,12 @@ def run_daily(as_of: date | None = None) -> DailyRunReport:
             "ok",
             f"observed_to_date={path.observed_to_date:.1f}mm, DQ09={jump_check.status}",
         )
+
+        try:
+            n_priced = write_month_prices(spec, rain_grid, effective_as_of)
+            report.add(f"write_prices:{contract_code}", "ok", f"{n_priced} listed months")
+        except ValueError as exc:
+            report.add(f"write_prices:{contract_code}", "failed", str(exc))
 
         try:
             forecasts = build_live_forecasts(

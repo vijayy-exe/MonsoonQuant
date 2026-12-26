@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from mq.api.common import BASIS_YEARS, load_climate_idx, load_combined_rain_grid, load_resolved_spec
 from mq.db.session import session_scope
 from mq.forecasting.live import build_live_forecasts
@@ -19,6 +21,7 @@ from mq.ledger.writer import write_forecast
 AS_OF = date(2026, 10, 3)
 
 
+@pytest.mark.needs_data
 def test_build_live_forecasts_returns_all_four_newer_rungs_with_real_data() -> None:
     with session_scope() as session:
         spec = load_resolved_spec(session, "RAINCHNNAI", "RAINCHNNAI")
@@ -46,6 +49,7 @@ def test_build_live_forecasts_returns_all_four_newer_rungs_with_real_data() -> N
         assert set(f.quantiles) == {"0.05", "0.25", "0.5", "0.75", "0.95"}
 
 
+@pytest.mark.needs_data
 def test_write_forecast_is_idempotent_for_a_real_live_row() -> None:
     """These exact (RAINCHNNAI, 2026-10-03, analog_v1) rows were already
     written for real while building this feature -- re-running must be

@@ -23,19 +23,24 @@ from mq.pipelines.climate_idx import PARQUET_DIR as CLIMATE_IDX_PARQUET_DIR
 from mq.pipelines.imd import PARQUET_DIR, REALTIME_PARQUET_DIR
 from mq.pricing.burn import build_burn_sample
 from mq.pricing.simulator_glm import ChainModel, attach_monthly_covariate, fit_chain_model
-from mq.specs.contract import ContractSpec
+from mq.pricing.simulator_ref import SimRequest, calibrate_overdispersion_sd
+from mq.specs.contract import ContractSpec, LPARef, MonthDay
 from mq.specs.loader import is_draft
 
 # LPA base period used throughout this project (M3's real CDR index,
 # M11's real scenario-lab run) -- not a new constant for the API layer.
-LPA_BASE_PERIOD = (1991, 2020)
 
-# The real historical/backtest window used throughout this project
-# (M4's burn analysis, M10's basis engine real run, etc.): IMD data is
-# backfilled 1991-2020 plus the real-time-ingested 2023 season -- see
-# docs/STATUS.md's note on extending this range. Not a new constant
-# invented for the API layer, just the same window reused.
-BASIS_YEARS = [*range(1991, 2021), 2023]
+# Every season in the IMD archive, without gaps. Until 26 Dec 2026 this was
+# 1991-2020 plus 2023, 31 seasons.
+BASIS_YEARS = [*range(1951, 2026)]
+
+# Only the parts of India the contracts are about: half a degree more than the
+# widest basis grid the API offers around each pair of stations. The full grid is
+# 137 million rows and does not fit in memory on a laptop.
+REGIONS: list[tuple[float, float, float, float]] = [
+    (11.5, 14.6, 78.6, 81.8),  # Chennai: lat, lat, lon, lon
+    (17.4, 20.6, 71.3, 74.4),  # Mumbai
+]
 
 
 def load_resolved_spec(db: Session, series_id: str, contract_code: str) -> ContractSpec:
@@ -59,93 +64,59 @@ def load_resolved_spec(db: Session, series_id: str, contract_code: str) -> Contr
     return spec
 
 
-def _scan_historical_rain_grid_for_basis_years() -> pl.DataFrame:
-    """Reads only the `year=` partitions in `BASIS_YEARS` -- a lazy scan
-    with the filter on the hive partition column lets Polars prune
-    unneeded files entirely rather than reading them and discarding
-    rows afterward. Real, measured difference on the full post-1951
-    backfill: 128.7M rows/2.4s read-everything vs. 56.2M rows/1.1s
-    pruned -- and the 2.3x row-count cut matters far more downstream,
-    where `compute_index`'s per-call, per-station `.filter(lat==.. &
-    lon==..)` (see `mq.index.engine._station_daily_rainfall_at_cell`)
-    rescans this same frame once per historical year *and* (via
-    `mq.risk.basis.basis_grid`) once per candidate cell -- a real
-    regression found live: extending the backfill to 1951 (for SPEC
-    §7.4's statistical holdout, which intentionally does NOT use
-    `BASIS_YEARS`) made every caller of this function that reconstructs
-    burn/basis samples over `BASIS_YEARS` read 2.3x more data on every
-    one of those repeated calls, turning `/v1/hedge` from an ~8s
-    documented cost into several minutes."""
+def _in_regions(extra: tuple[float, float] | None) -> pl.Expr:
+    boxes = list(REGIONS)
+    if extra is not None:
+        lat, lon = extra
+        boxes.append((lat - 0.6, lat + 0.6, lon - 0.6, lon + 0.6))
+    return pl.any_horizontal(
+        [
+            pl.col("lat").is_between(la0, la1) & pl.col("lon").is_between(lo0, lo1)
+            for la0, la1, lo0, lo1 in boxes
+        ]
+    )
+
+
+def _scan_historical(extra: tuple[float, float] | None = None) -> pl.DataFrame:
+    """The filters run inside the parquet scan, so rows outside the regions are
+    never held in memory."""
     return (
         pl.scan_parquet(f"{PARQUET_DIR}/**/*.parquet", hive_partitioning=True)
-        .filter(pl.col("year").is_in(BASIS_YEARS))
+        .filter(pl.col("year").is_in(BASIS_YEARS) & _in_regions(extra))
         .collect()
     )
 
 
-def load_rain_grid(as_of: date) -> pl.DataFrame:
-    """The real IMD rain grid, bounded by the as_of-aware `mq.io` layer
-    (SPEC §0.4-3 -- never read data without it) and restricted to
-    `BASIS_YEARS` -- every one of this function's callers so far
-    (basis/hedge/parametric/track-record/scenarios/greeks) only ever
-    evaluates *complete, closed* historical seasons within that fixed
-    window, so the separate real-time directory (`load_combined_
-    rain_grid`, below) was never needed until a *live* forecast for the
-    current, in-progress season needed it (M7's `mq.forecasting.live`).
-    A caller that genuinely needs years outside `BASIS_YEARS` (e.g. a
-    research script using the fuller 1951-2020 backfill) should read
-    the parquet dataset directly rather than go through this function."""
-    return read_as_of(
-        loader=_scan_historical_rain_grid_for_basis_years,
-        date_col="date",
-        as_of=as_of,
-    )
+def load_rain_grid(as_of: date, *, near: tuple[float, float] | None = None) -> pl.DataFrame:
+    """IMD rain around both contracts' stations for every complete season, never
+    past `as_of`. `near` adds the area around one more (lat, lon), for a location
+    outside those regions."""
+    return read_as_of(loader=lambda: _scan_historical(near), date_col="date", as_of=as_of)
 
 
 _RAIN_GRID_COLS = ["date", "lat", "lon", "rain_mm"]
 
 
 def load_combined_rain_grid(as_of: date) -> pl.DataFrame:
-    """`load_rain_grid` plus the real-time directory -- needed for
-    anything touching the *current* in-progress season (M7's live
-    forecasts). Each source is independently `as_of`-bounded, then
-    concatenated.
+    """`load_rain_grid` plus the near real time feed, for the season in progress.
 
-    Two real, found-not-assumed issues this function exists to handle
-    correctly, not silently: (1) deduping across the full historical+
-    real-time concat (tens of millions of rows) cost real minutes for
-    a case that can't happen -- the two sources' date ranges never
-    overlap (historical ends 2023-12-31, real-time starts 2026-09-01),
-    checked by assertion instead; (2) the real-time parquet itself has
-    exact duplicate rows for some days (same raw_sha256, a genuine
-    double-write, not a DQ07-style revision) -- deduped cheaply since
-    that source alone is ~233k rows, not >=56M. Historical component is
-    `BASIS_YEARS`-scoped, same reasoning and the same real regression
-    `load_rain_grid` documents -- the live forecasters this feeds train
-    on exactly `BASIS_YEARS` (`mq.forecasting.features.
-    build_training_rows`), so nothing downstream needs pre-1991 data
-    here either."""
-    historical = read_as_of(
-        loader=_scan_historical_rain_grid_for_basis_years,
-        date_col="date",
-        as_of=as_of,
-    )
+    The feed holds a few exact repeats of the same day, which are dropped. Its
+    dates never overlap the archive, and that is checked."""
+    historical = load_rain_grid(as_of)
     realtime = read_as_of(
-        loader=lambda: pl.read_parquet(
-            f"{REALTIME_PARQUET_DIR}/**/*.parquet", hive_partitioning=True
+        loader=lambda: (
+            pl.scan_parquet(f"{REALTIME_PARQUET_DIR}/**/*.parquet", hive_partitioning=True)
+            .filter(_in_regions(None))
+            .collect()
         ),
         date_col="date",
         as_of=as_of,
-    )
-    realtime = realtime.unique(subset=_RAIN_GRID_COLS, keep="first")
+    ).unique(subset=_RAIN_GRID_COLS, keep="first")
 
     if historical.height > 0 and realtime.height > 0:
-        latest_historical = str(historical["date"].max())
-        earliest_realtime = str(realtime["date"].min())
-        assert latest_historical < earliest_realtime, (
-            f"historical ({latest_historical}) and real-time ({earliest_realtime}) rain_grid "
-            "sources now overlap -- the no-dedup-across-sources assumption no longer holds"
-        )
+        latest, earliest = str(historical["date"].max()), str(realtime["date"].min())
+        if latest >= earliest:
+            raise ValueError(f"the archive (to {latest}) and the feed (from {earliest}) overlap")
     return pl.concat([historical.select(_RAIN_GRID_COLS), realtime.select(_RAIN_GRID_COLS)]).sort(
         "date"
     )
@@ -201,14 +172,41 @@ def fit_real_chain_model(
     # the station-averaged series isn't gridded, so it's given a single
     # synthetic (lat=0, lon=0) cell to make the lookup trivially match,
     # the same trick `.scratch/scenarios_demo.py` used.
+    lpa = spec.index.lpa
+    if not isinstance(lpa, LPARef):
+        raise ValueError(f"{spec.contract_code}: the contract spec is still a draft")
     avg_grid = avg_series.with_columns(lat=pl.lit(0.0), lon=pl.lit(0.0))
     daily_lpa = compute_daily_lpa(
         avg_grid,
         lat=0.0,
         lon=0.0,
-        base_period_start_year=LPA_BASE_PERIOD[0],
-        base_period_end_year=LPA_BASE_PERIOD[1],
+        base_period_start_year=lpa.base_period_start_year,
+        base_period_end_year=lpa.base_period_end_year,
     )
     mean_oni = float(daily.select(pl.col("oni").mean()).item())
     mean_dmi = float(daily.select(pl.col("dmi").mean()).item())
     return model, daily_lpa, mean_oni, mean_dmi
+
+
+def season_spread(
+    spec: ContractSpec, model: ChainModel, daily_lpa: DailyLPA, covariates: list[float], sd: float
+) -> float:
+    """How much whole seasons must differ, beyond day to day chance, for simulated
+    season totals to vary as much as real ones (`sd`).
+
+    Calibrated over the whole season. It used to be a 91 day window starting the
+    day after the request, compared with the spread of whole seasons."""
+    start, end = spec.index.period_start, spec.index.period_end
+    if not (isinstance(start, MonthDay) and isinstance(end, MonthDay)):
+        raise ValueError(f"{spec.contract_code}: the contract spec is still a draft")
+    first, last = date(2025, start.month, start.day), date(2025, end.month, end.day)
+    template = SimRequest(
+        n_paths=4000,
+        start_date=first,
+        n_days=(last - first).days + 1,
+        seed=42,
+        observed_to_date=0.0,
+        start_state=0,
+        covariates=covariates,
+    )
+    return calibrate_overdispersion_sd(model, daily_lpa, template, target_seasonal_total_sd=sd)

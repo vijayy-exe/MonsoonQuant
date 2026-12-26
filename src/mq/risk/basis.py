@@ -34,7 +34,7 @@ from scipy import stats
 from mq.index.engine import compute_index
 from mq.index.lpa import DailyLPA
 from mq.pricing.burn import build_burn_sample
-from mq.specs.contract import ContractSpec, MonthDay, StationRef
+from mq.specs.contract import ContractSpec, LPARef, MonthDay, StationRef
 
 
 def local_index_series(
@@ -45,9 +45,15 @@ def local_index_series(
     `mq.pricing.burn.build_burn_sample` already does this reconstruction;
     this just points it at one candidate cell instead of the real
     stations."""
+    index = spec.index
+    if isinstance(index.lpa, LPARef):  # the published total belongs to the real stations
+        index = index.model_copy(
+            update={"lpa": index.lpa.model_copy(update={"season_total_mm": None})}
+        )
     proxy_spec = spec.model_copy(
         update={
-            "stations": [StationRef(station_id="basis_cell", name="basis cell", lat=lat, lon=lon)]
+            "index": index,
+            "stations": [StationRef(station_id="basis_cell", name="basis cell", lat=lat, lon=lon)],
         }
     )
     sample = build_burn_sample(proxy_spec, rain_grid, years)

@@ -99,3 +99,20 @@ def test_walk_forward_backtest_raises_when_no_predictions_possible() -> None:
         walk_forward_backtest(
             rows, climatology_baseline_forecast, model_id="clim_test", min_train_years=20
         )
+
+
+def test_season_bootstrap_interval_excludes_zero_only_for_a_real_gap() -> None:
+    from mq.forecasting.evaluate import BacktestResult, season_bootstrap_crpss
+
+    rng = np.random.default_rng(5)
+    base = {y: float(v) for y, v in zip(range(1960, 2025), rng.gamma(5, 30, 65), strict=True)}
+
+    def result(by_year: dict[int, float]) -> BacktestResult:
+        return BacktestResult("m", len(by_year), 0.0, {}, {}, [], crps_by_year=by_year)
+
+    worse = result({y: v * 1.3 for y, v in base.items()})
+    noisy = result({y: v * float(rng.uniform(0.6, 1.4)) for y, v in base.items()})
+    lo, hi = season_bootstrap_crpss(worse, result(base))
+    assert lo == pytest.approx(-0.3) and hi == pytest.approx(-0.3)
+    lo, hi = season_bootstrap_crpss(noisy, result(base))
+    assert lo < 0 < hi

@@ -39,6 +39,8 @@ class LPARef(BaseModel):
     source_id: str
     base_period_start_year: int
     base_period_end_year: int
+    # The exchange's own published season total, which is where the index starts.
+    season_total_mm: float | None = None
     table_object_key: str | None = None
 
 

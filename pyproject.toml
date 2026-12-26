@@ -102,6 +102,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["needs_data: uses the rainfall files, which are not in the repository"]
 
 [tool.coverage.run]
 source = ["src/mq"]

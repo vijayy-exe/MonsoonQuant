@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import typer
 
 from mq.research.reproduce import reproduce_all
+from mq.research.snapshot import write_snapshot
 
 app = typer.Typer(help="Regenerate the paper's real, measured figures.", no_args_is_help=True)
 
@@ -28,3 +30,14 @@ def reproduce(
     for name, path in paths.items():
         typer.echo(f"  {name} -> {path}")
     typer.echo("Done.")
+
+
+@app.command("snapshot")
+def snapshot(
+    as_of: str | None = typer.Option(None, "--as-of", help="YYYY-MM-DD; defaults to today."),
+    out: str = typer.Option("web/lib/snapshot.json", "--out", help="Where to write it."),
+) -> None:
+    """Write everything the public site shows. Takes one to two minutes, most of it the
+    forecasting contest."""
+    day = date.fromisoformat(as_of) if as_of else date.today()
+    typer.echo(f"wrote {write_snapshot(day, Path(out))}")

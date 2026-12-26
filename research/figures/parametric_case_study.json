@@ -1,20 +1,19 @@
 {
-  "fraction_of_years_at_saturation_cap": 0.8387096774193549,
+  "fraction_of_years_at_saturation_cap": 0.013333333333333334,
   "location": {
     "lat": 13.5,
     "lon": 79.75
   },
-  "loss_threshold": 1000.0,
-  "n_years": 31,
-  "no_cover_basis_failure_probability": 0.0,
-  "note": "basis_failure_probability reproduces as 0.0 here, not the 0.258/0.032 docs/methods/parametric.md states, because most years saturate at exactly the P75 threshold under strict '>' comparison -- see this function's own docstring",
+  "loss_threshold": 232238.94622537587,
+  "n_years": 75,
+  "no_cover_basis_failure_probability": 0.25333333333333335,
   "optimized": {
-    "basis_failure_probability": 0.0,
+    "basis_failure_probability": 0.013333333333333334,
     "converged": true,
     "direction": "wet",
     "limit": 10000.0,
-    "premium": 200.1147425599996,
+    "premium": 168.0818336748032,
     "slope": 1.0,
-    "trigger": 843.3952411748475
+    "trigger": 934.2216446081551
   }
 }

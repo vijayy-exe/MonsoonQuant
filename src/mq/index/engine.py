@@ -141,6 +141,9 @@ def compute_index(
         )
         for lpa in lpas
     ) / len(lpas)
+    if spec.index.lpa.season_total_mm is not None:
+        # The exchange starts the index at its own published total.
+        season_lpa_anchor = spec.index.lpa.season_total_mm
 
     if end_date < period_start:
         return IndexPath(

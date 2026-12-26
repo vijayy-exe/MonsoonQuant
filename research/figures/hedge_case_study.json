@@ -1,34 +1,35 @@
 {
   "cvar95": {
-    "cvar_95": 19794.889390467986,
-    "do_nothing_cvar_95": 500000.0,
-    "h_realized": -1000.0,
-    "h_star": -1000.0,
-    "lots": -20,
-    "var_95": -64649.0560043609
+    "cvar_95": 540218.9355136106,
+    "do_nothing_cvar_95": 750164.8762718309,
+    "h_realized": 500.0,
+    "h_star": 632.0783801248074,
+    "lots": 10,
+    "var_95": 373640.5013425284
   },
+  "futures_price": 974.5267735420542,
   "location": {
     "lat": 13.5,
     "lon": 79.75
   },
   "min_variance": {
-    "basis_contribution": 0.9997936872721536,
+    "basis_contribution": 0.9977673258515077,
     "constraints": {
       "long_allowed": true,
-      "margin_budget": 100000.0,
-      "margin_per_lot": 2000.0,
+      "margin_budget": null,
+      "margin_per_lot": null,
       "max_notional": null,
-      "max_order_lots": 20,
+      "max_order_lots": 50,
       "notional_per_lot": null,
       "position_limit_lots": null,
       "short_allowed": true
     },
-    "do_nothing_variance": 19903160098.465446,
-    "h_realized": -150.0,
-    "h_star": -154.7188666889081,
-    "hedge_effectiveness": 0.18138886487403727,
-    "lots": -3,
-    "residual_variance": 16292948480.798567
+    "do_nothing_variance": 42758058845.376564,
+    "h_realized": 400.0,
+    "h_star": 423.15068818723887,
+    "hedge_effectiveness": 0.4265000771287557,
+    "lots": 8,
+    "residual_variance": 24521743449.947582
   },
-  "n_years": 31
+  "n_years": 75
 }
