@@ -1,5 +1,7 @@
 # MonsoonQuant — Status: what's done, what's left
 
+> **This is a dated log.** Entries before 26 December 2026 keep the numbers and claims of their day, some of which were wrong. See [CORRECTIONS.md](CORRECTIONS.md) for what changed and the [README](../README.md) for where things stand.
+
 Source of truth: `docs/SPEC.md`. This file is the single tracking sheet —
 update it at the end of every milestone (alongside a `docs/PROGRESS.md`
 entry). Status legend: ✅ done · 🟨 in progress · ⬜ not started.

@@ -1,9 +1,18 @@
 # Progress Log
 
+> **This is a dated log.** Entries before 26 December 2026 keep the numbers and claims of their day, some of which were wrong. See [CORRECTIONS.md](CORRECTIONS.md) for what changed and the [README](../README.md) for where things stand.
+
 Running log, most recent first. Each entry: date, task ID, what changed,
 measured numbers.
 
 ---
+
+## 2026-12-26: hedge corrected, 75 seasons, public page
+
+- Fixed the hedge (price left out, sides reversed), one price for all months, the index's starting level, flat example losses, and the gamma fit collapsing in leave-one-out scoring. Details in `docs/CORRECTIONS.md`.
+- Basis years widened from 31 to 75 (1951 to 2025). Contest: 65 test seasons, 7,865 forecasts per model, no model beats the plain average (130.0 mm CRPS).
+- Public page in `web/components/site`, built with `pnpm build:site`. Its TypeScript engine matches C++ path for path.
+- CI registers the contracts before the integration tests and skips, by name, those that need the rainfall files.
 
 ## 2026-10-11 — Track Record's real memory leak fixed; real λ applied to the real conditioned payoff
 

@@ -1,5 +1,7 @@
 # Methods note: API foundation (M12, partial)
 
+> **Older numbers.** The results below come from October 2026 and 31 seasons. Some rested on errors fixed on 26 December 2026 ([CORRECTIONS.md](../CORRECTIONS.md)). Current figures use 75 seasons and are in the [paper](../../paper/preprint.md) and `research/figures`. The method described here still holds. `/v1/hedge` now takes a `futures_price`, and the unlimited short described in section 3 was a bug.
+
 **Milestone:** M12 (SPEC §9). **Code:** `mq.api`.
 
 ## What this is
@@ -118,15 +120,9 @@ exposure template on the shifted-non-negative local values (the same
 `.scratch/hedge_demo.py` and `docs/methods/hedge.md` already used), then
 both real optimisers. Cached by request hash.
 
-**Confirmed live that the API reproduces `docs/methods/hedge.md`'s own
-documented structural finding, not just in a script.** Calling
-`/v1/hedge` with no `constraints` lands `cvar95` at `LotConstraints`'
-own 10,000-lot fallback with an extreme CVaR figure — the real,
-mathematically correct answer when the real RAINCHNNAI index (positive
-in all 31 historical seasons) gives the CVaR95 LP no interior optimum
-to converge to. The endpoint does not sanitize or cap this; a test
-asserts it happens, and a second test confirms passing `constraints`
-(e.g. `max_order_lots`) avoids it.
+`futures_price` is optional and defaults to the average of the past settlements. With no
+`constraints` the answer is finite and on the side that offsets the loss. Tests check
+both, and that `max_order_lots` is respected.
 
 ## 4. `POST /v1/parametric/design` — real M11 optimizer, same real-data posture as hedge
 

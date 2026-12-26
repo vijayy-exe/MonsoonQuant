@@ -1,5 +1,7 @@
 # Methods note: scenario lab (M11, part 2)
 
+> **Older numbers.** The results below come from October 2026 and 31 seasons. Some rested on errors fixed on 26 December 2026 ([CORRECTIONS.md](../CORRECTIONS.md)). Current figures use 75 seasons and are in the [paper](../../paper/preprint.md) and `research/figures`. The method described here still holds.
+
 **Milestone:** M11 (SPEC §7.12, F18). **Code:** `mq.risk.scenarios`.
 
 ## What this answers

@@ -1,5 +1,7 @@
 # Methods note: forecast-conditioned pricing (M8)
 
+> **Older numbers.** The results below come from October 2026 and 31 seasons. Some rested on errors fixed on 26 December 2026 ([CORRECTIONS.md](../CORRECTIONS.md)). Current figures use 75 seasons and are in the [paper](../../paper/preprint.md) and `research/figures`. The method described here still holds.
+
 **Milestone:** M8 (SPEC §7.7, F13). **Code:** `mq.pricing.conditioned`.
 
 ## What this answers

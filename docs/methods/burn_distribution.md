@@ -1,5 +1,7 @@
 # Methods note: historical burn analysis and index-distribution pricing
 
+> **Older numbers.** The results below come from October 2026 and 31 seasons. Some rested on errors fixed on 26 December 2026 ([CORRECTIONS.md](../CORRECTIONS.md)). Current figures use 75 seasons and are in the [paper](../../paper/preprint.md) and `research/figures`. The method described here still holds. The index now starts at the published average, and each month is priced to its own expiry.
+
 **Milestone:** M4 (SPEC §7.3, F08/F09). **Code:** `mq.pricing.burn`,
 `mq.pricing.distribution`, `mq.pricing.selection`.
 

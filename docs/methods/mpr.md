@@ -1,5 +1,7 @@
 # Methods note: market price of risk (M6)
 
+> **Older numbers.** The results below come from October 2026 and 31 seasons. Some rested on errors fixed on 26 December 2026 ([CORRECTIONS.md](../CORRECTIONS.md)). Current figures use 75 seasons and are in the [paper](../../paper/preprint.md) and `research/figures`. The method described here still holds, but the calibration compared whole-season values with October and November prices, so its results should not be used.
+
 **Milestone:** M6 (SPEC §7.5, F11). **Code:** `mq.mpr.{wang,esscher,calibrate,uncertainty}`.
 
 ## What this answers
