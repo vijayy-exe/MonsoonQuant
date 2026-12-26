@@ -10,6 +10,7 @@ const eslintConfig = defineConfig([
     // Default ignores of eslint-config-next:
     ".next/**",
     "out/**",
+    ".next-site/**",
     "build/**",
     "next-env.d.ts",
     // Vendored, pre-minified third-party bundle (copied from

@@ -579,7 +579,7 @@
           "series"
         ],
         "summary": "Get Analog Years",
-        "description": "SPEC \u00a710 page 3's \"analog-years table\" -- which real historical\nseasons `analog_v1` actually used, for a live `as_of` (defaults to\ntoday). Not stored anywhere (the ledger row only carries the\nresulting quantiles, SPEC's own stated gap -- M7), so this is a\nreal, on-demand re-run of just the analog-selection step\n(`mq.forecasting.live.get_live_analog_forecast`), not the full\n4-rung live-forecast build `mq ledger write-live` does.",
+        "description": "SPEC \u00a710 page 3's \"analog-years table\" -- which real historical\nseasons `analog_v1` actually used, for a live `as_of` (defaults to\nthe latest day with rainfall, which IMD publishes a day behind).\nNot stored anywhere (the ledger row only carries the\nresulting quantiles, SPEC's own stated gap -- M7), so this is a\nreal, on-demand re-run of just the analog-selection step\n(`mq.forecasting.live.get_live_analog_forecast`), not the full\n4-rung live-forecast build `mq ledger write-live` does.",
         "operationId": "get_analog_years_v1_series__series_id__forecast_analog_years_get",
         "parameters": [
           {
@@ -843,7 +843,7 @@
           "risk"
         ],
         "summary": "Post Hedge",
-        "description": "Real M9 hedge optimisation: min-variance AND CVaR95 positions for\na candidate exposure location, against the real contract index.\nCached by request hash (SPEC \u00a79.3).\n\n**No position constraints by default -- and that can matter a lot\nfor `cvar95`.** `docs/methods/hedge.md` documents a real finding:\nthe real RAINCHNNAI index has been positive in all 31 historical\nseasons, so an *unconstrained* CVaR95 minimization has no interior\noptimum and genuinely wants to short without limit -- confirmed live\nvia this endpoint itself (an unconstrained request lands at\n`LotConstraints`' own 10,000-lot fallback cap with an extreme CVaR\nfigure). This is the real, correct LP answer to an unconstrained\nquestion, not sanitized or capped by the API -- pass `constraints`\n(e.g. `max_order_lots`, `margin_budget`) for a realistic position.",
+        "description": "The position that best offsets a weather loss, two ways: least variance, and\nleast average loss in the worst 5% of seasons.\n\nPositive lots mean buy and negative lots mean sell. The scenarios are past\nseasons: what each one would have cost at this location, and where the\ncontract would have settled. The loss shape is an illustration, set by\n`exposure_template` and scaled to the location's normal season.",
         "operationId": "post_hedge_v1_hedge_post",
         "requestBody": {
           "content": {
@@ -2063,6 +2063,19 @@
             "title": "Multiplier",
             "description": "INR per index point; defaults to the contract's own spec value"
           },
+          "futures_price": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Futures Price",
+            "description": "The price you trade at, in mm. Defaults to the average past settlement, which makes the hedge fair: it costs nothing on average"
+          },
           "constraints": {
             "$ref": "#/components/schemas/HedgeConstraints"
           },
@@ -2119,6 +2132,10 @@
             "type": "number",
             "title": "Multiplier"
           },
+          "futures_price": {
+            "type": "number",
+            "title": "Futures Price"
+          },
           "min_variance": {
             "$ref": "#/components/schemas/MinVarianceResult"
           },
@@ -2133,6 +2150,7 @@
           "location",
           "exposure_template",
           "multiplier",
+          "futures_price",
           "min_variance",
           "cvar95"
         ],
@@ -3160,6 +3178,20 @@
             ],
             "title": "Crpss Vs Baseline"
           },
+          "crpss_90": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Crpss 90"
+          },
           "mean_pinball_by_q": {
             "additionalProperties": {
               "type": "number"
@@ -3184,6 +3216,7 @@
           "n_predictions",
           "mean_crps",
           "crpss_vs_baseline",
+          "crpss_90",
           "mean_pinball_by_q",
           "coverage_by_level",
           "pit_histogram"

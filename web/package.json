@@ -8,12 +8,14 @@
     "start": "next start",
     "lint": "eslint",
     "codegen": "openapi-typescript lib/api/openapi.json -o lib/api/types.ts",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "build:site": "MQ_SITE=1 next build",
+    "test:site": "playwright test -c playwright.site.config.ts"
   },
   "dependencies": {
     "maplibre-gl": "^6.13.0",
     "marked": "^18.1.0",
-    "next": "16.4.0",
+    "next": "16.5.3",
     "openapi-fetch": "^0.17.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"
@@ -25,10 +27,16 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.4.0",
+    "eslint-config-next": "16.5.3",
     "openapi-typescript": "^7.13.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   },
-  "packageManager": "pnpm@9.15.9"
+  "packageManager": "pnpm@9.15.9",
+  "pnpm": {
+    "overrides": {
+      "semver@>=7.0.0 <7.8.6": ">=7.8.6 <8",
+      "semver@>=6.0.0 <6.3.2": ">=6.3.2 <7"
+    }
+  }
 }

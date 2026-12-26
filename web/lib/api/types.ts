@@ -235,7 +235,8 @@ export interface paths {
          * Get Analog Years
          * @description SPEC §10 page 3's "analog-years table" -- which real historical
          *     seasons `analog_v1` actually used, for a live `as_of` (defaults to
-         *     today). Not stored anywhere (the ledger row only carries the
+         *     the latest day with rainfall, which IMD publishes a day behind).
+         *     Not stored anywhere (the ledger row only carries the
          *     resulting quantiles, SPEC's own stated gap -- M7), so this is a
          *     real, on-demand re-run of just the analog-selection step
          *     (`mq.forecasting.live.get_live_analog_forecast`), not the full
@@ -326,20 +327,13 @@ export interface paths {
         put?: never;
         /**
          * Post Hedge
-         * @description Real M9 hedge optimisation: min-variance AND CVaR95 positions for
-         *     a candidate exposure location, against the real contract index.
-         *     Cached by request hash (SPEC §9.3).
+         * @description The position that best offsets a weather loss, two ways: least variance, and
+         *     least average loss in the worst 5% of seasons.
          *
-         *     **No position constraints by default -- and that can matter a lot
-         *     for `cvar95`.** `docs/methods/hedge.md` documents a real finding:
-         *     the real RAINCHNNAI index has been positive in all 31 historical
-         *     seasons, so an *unconstrained* CVaR95 minimization has no interior
-         *     optimum and genuinely wants to short without limit -- confirmed live
-         *     via this endpoint itself (an unconstrained request lands at
-         *     `LotConstraints`' own 10,000-lot fallback cap with an extreme CVaR
-         *     figure). This is the real, correct LP answer to an unconstrained
-         *     question, not sanitized or capped by the API -- pass `constraints`
-         *     (e.g. `max_order_lots`, `margin_budget`) for a realistic position.
+         *     Positive lots mean buy and negative lots mean sell. The scenarios are past
+         *     seasons: what each one would have cost at this location, and where the
+         *     contract would have settled. The loss shape is an illustration, set by
+         *     `exposure_template` and scaled to the location's normal season.
          */
         post: operations["post_hedge_v1_hedge_post"];
         delete?: never;
@@ -783,6 +777,11 @@ export interface components {
              * @description INR per index point; defaults to the contract's own spec value
              */
             multiplier?: number | null;
+            /**
+             * Futures Price
+             * @description The price you trade at, in mm. Defaults to the average past settlement, which makes the hedge fair: it costs nothing on average
+             */
+            futures_price?: number | null;
             constraints?: components["schemas"]["HedgeConstraints"];
             /**
              * Alpha
@@ -806,6 +805,8 @@ export interface components {
             exposure_template: string;
             /** Multiplier */
             multiplier: number;
+            /** Futures Price */
+            futures_price: number;
             min_variance: components["schemas"]["MinVarianceResult"];
             cvar95: components["schemas"]["Cvar95Result"];
         };
@@ -1130,6 +1131,8 @@ export interface components {
             mean_crps: number;
             /** Crpss Vs Baseline */
             crpss_vs_baseline: number | null;
+            /** Crpss 90 */
+            crpss_90: number[] | null;
             /** Mean Pinball By Q */
             mean_pinball_by_q: {
                 [key: string]: number;

@@ -20,7 +20,7 @@ export function HedgeForm({ seriesOptions }: { seriesOptions: string[] }) {
   const [template, setTemplate] = useState<(typeof TEMPLATES)[number]["value"]>(
     "delivery_rider",
   );
-  const [maxLots, setMaxLots] = useState<string>("5");
+  const [maxLots, setMaxLots] = useState<string>("50");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<HedgeResponseData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -136,7 +136,7 @@ export function HedgeForm({ seriesOptions }: { seriesOptions: string[] }) {
           <div className="rounded-lg border border-border bg-surface p-4">
             <h3 className="text-sm font-semibold">Min-variance</h3>
             <dl className="mt-2 space-y-1 text-xs">
-              <Row k="lots" v={result.min_variance.lots.toString()} />
+              <Row k="position" v={side(result.min_variance.lots)} />
               <Row k="hedge effectiveness" v={`${(result.min_variance.hedge_effectiveness * 100).toFixed(1)}%`} />
               <Row k="variance: do nothing" v={result.min_variance.do_nothing_variance.toExponential(3)} />
               <Row k="variance: hedged" v={result.min_variance.residual_variance.toExponential(3)} />
@@ -146,24 +146,22 @@ export function HedgeForm({ seriesOptions }: { seriesOptions: string[] }) {
           <div className="rounded-lg border border-border bg-surface p-4">
             <h3 className="text-sm font-semibold">CVaR95</h3>
             <dl className="mt-2 space-y-1 text-xs">
-              <Row k="lots" v={result.cvar95.lots.toString()} />
+              <Row k="position" v={side(result.cvar95.lots)} />
               <Row k="CVaR95: do nothing" v={result.cvar95.do_nothing_cvar_95.toFixed(1)} />
               <Row k="CVaR95: hedged" v={result.cvar95.cvar_95.toFixed(1)} />
               <Row k="VaR95" v={result.cvar95.var_95.toFixed(1)} />
             </dl>
-            {Math.abs(result.cvar95.lots) >= 9000 && (
-              <p className="mt-2 text-xs text-accent-secondary">
-                Hit the unconstrained fallback cap — this contract&apos;s index
-                has been positive in every historical season, so an
-                unconstrained CVaR optimum doesn&apos;t exist. Set a lot limit
-                above.
-              </p>
-            )}
           </div>
         </div>
       )}
     </div>
   );
+}
+
+/** Positive lots buy, negative lots sell. */
+function side(lots: number): string {
+  if (lots === 0) return "none";
+  return `${lots > 0 ? "buy" : "sell"} ${Math.abs(lots)} lots`;
 }
 
 function Row({ k, v }: { k: string; v: string }) {
